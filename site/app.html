@@ -2676,14 +2676,16 @@ function scanHaversine(lat1, lon1, lat2, lon2) {
 const SCAN_NEARBY_METERS = 30.48; // 100 feet — display hint only, no routing depends on this anymore
 
 // Scan counters above the Recent scans list (exact counts, since the list itself
-// is capped at 50). On the owner's own dashboard it also shows the all-agents
+// is capped at 50). OWNER ONLY. On the owner's own dashboard it also shows the all-agents
 // total and, once that reaches 100, a one-line prompt to decide whether to put a
 // scan counter on the public home page.
 const SCAN_MILESTONE = 100;
 async function loadScanStats() {
   const box = document.getElementById('qrScanStats');
   if (!box || !AGENT) return;
-  const count = (q) => q.select('id', { count: 'exact', head: true });
+  // Owner-only: other agents don't see the counters (they still get the Recent scans list).
+  if (!AGENT_SELF || AGENT_SELF.id !== PERCHQR_OWNER_ID) { box.classList.add('hidden'); return; }
+  const count =(q) => q.select('id', { count: 'exact', head: true });
   const since = (days) => new Date(Date.now() - days * 86400000).toISOString();
   const mine = () => count(sb.from('qr_scans')).eq('agent_id', AGENT.id);
   const ownerView = AGENT_SELF && AGENT_SELF.id === PERCHQR_OWNER_ID && AGENT.id === AGENT_SELF.id;
