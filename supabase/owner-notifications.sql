@@ -5,24 +5,28 @@
 --   * Every time another agent signs up or changes something (profile, a
 --     listing, homepage settings, a testimonial, a QR code), one row is added
 --     to public.activity_log. The admin page's "Activity" tab reads that table.
---   * It also sends ONE generic push notification to your phone through
---     ntfy.sh ("There is an update."). No names or details leave Supabase.
---     At most one push every 15 minutes, except a new sign-up, which always
---     pushes. The Activity tab still lists every change.
+--   * It also sends ONE generic message to your phone through a Telegram bot
+--     ("There is an update."). No names or details leave Supabase.
+--     At most one message every 15 minutes, except a new sign-up, which always
+--     sends. The Activity tab still lists every change.
 --   * Your own changes (and anything done while signed in as the owner) are
 --     ignored.
 --
+-- (ntfy.sh was tried first and refuses requests from Supabase's shared IP
+--  addresses with HTTP 429, so this uses Telegram instead.)
+--
 -- Run this whole file once in the Supabase SQL Editor. It is safe to re-run.
 --
--- The ntfy topic is NOT in this file (it works like a password). After running
--- this, run the one-line statement in the "Set your topic" step below with your
--- own topic, in the SQL Editor only. Never save the topic in the repo.
+-- The Telegram bot token and chat id are NOT in this file (the token works
+-- like a password). After running this, run the statements in the "Save your
+-- Telegram details" step at the bottom with your own values, in the SQL Editor
+-- only. Never save them in the repo.
 -- ============================================================
 
 -- Lets the database make outgoing web requests (used for the push).
 create extension if not exists pg_net;
 
--- Private key/value settings (the ntfy topic and the last-push time). RLS is on
+-- Private key/value settings (Telegram bot token + chat id, last-send time). RLS is on
 -- with no policies, so nobody can read it through the API; only the functions
 -- below (security definer) can.
 create table if not exists public.owner_settings (
@@ -58,10 +62,9 @@ set search_path = public, extensions
 as $$
 declare
   v_owner constant uuid := '72158799-b0f4-47c9-ac2a-45ffe52db1df';
-  v_topic text;
   v_token text;
+  v_chat  text;
   v_last  timestamptz;
-  v_headers jsonb := jsonb_build_object('Content-Type', 'application/json');
 begin
   -- Ignore the owner's own changes, and anything the owner does to another
   -- agent's data while signed in as the owner.
@@ -69,34 +72,26 @@ begin
 
   insert into public.activity_log (kind, agent_id, detail) values (p_kind, p_agent, p_detail);
 
-  select value into v_topic from public.owner_settings where key = 'ntfy_topic';
-  if v_topic is null or v_topic = '' then return; end if;
+  select value into v_token from public.owner_settings where key = 'telegram_token';
+  select value into v_chat  from public.owner_settings where key = 'telegram_chat_id';
+  if v_token is null or v_token = '' or v_chat is null or v_chat = '' then return; end if;
 
-  -- One push per 15 minutes (sign-ups always push).
-  select value::timestamptz into v_last from public.owner_settings where key = 'ntfy_last_sent';
+  -- One message per 15 minutes (sign-ups always send).
+  select value::timestamptz into v_last from public.owner_settings where key = 'notify_last_sent';
   if p_kind <> 'signup' and v_last is not null and v_last > now() - interval '15 minutes' then
     return;
   end if;
-  insert into public.owner_settings (key, value) values ('ntfy_last_sent', now()::text)
+  insert into public.owner_settings (key, value) values ('notify_last_sent', now()::text)
     on conflict (key) do update set value = excluded.value;
 
-  -- Optional ntfy access token (a free ntfy.sh account). Supabase sends from
-  -- IP addresses shared with many other projects, and ntfy.sh rate-limits
-  -- anonymous senders by IP (HTTP 429). Signed-in senders are limited per user.
-  select value into v_token from public.owner_settings where key = 'ntfy_token';
-  if v_token is not null and v_token <> '' then
-    v_headers := v_headers || jsonb_build_object('Authorization', 'Bearer ' || v_token);
-  end if;
-
   perform net.http_post(
-    url     := 'https://ntfy.sh',
+    url     := 'https://api.telegram.org/bot' || v_token || '/sendMessage',
     body    := jsonb_build_object(
-                 'topic',   v_topic,
-                 'title',   'FlyerBox',
-                 'message', 'There is an update. Open your admin page to see it.',
-                 'click',   'https://flyerbox.net/admin'
+                 'chat_id', v_chat,
+                 'text',    'FlyerBox: there is an update. Open flyerbox.net/admin to see it.',
+                 'disable_web_page_preview', true
                ),
-    headers := v_headers
+    headers := jsonb_build_object('Content-Type', 'application/json')
   );
 exception when others then
   -- A notification problem must never block an agent from saving their work.
@@ -189,19 +184,17 @@ create trigger qr_codes_activity
   after insert or update or delete on public.qr_codes
   for each row execute function public.trg_activity();
 
--- ---------- Set your topic (run separately, with YOUR topic) ----------
--- insert into public.owner_settings (key, value) values ('ntfy_topic', 'PASTE-YOUR-TOPIC-HERE')
+-- ---------- Clean up the abandoned ntfy settings ----------
+delete from public.owner_settings where key in ('ntfy_topic', 'ntfy_token', 'ntfy_last_sent');
+
+-- ---------- Save your Telegram details (run separately, with YOUR values) ----------
+-- insert into public.owner_settings (key, value) values ('telegram_token', 'PASTE-BOT-TOKEN-HERE')
+--   on conflict (key) do update set value = excluded.value;
+-- insert into public.owner_settings (key, value) values ('telegram_chat_id', 'PASTE-CHAT-ID-HERE')
 --   on conflict (key) do update set value = excluded.value;
 --
--- ---------- If pushes fail with HTTP 429 (ntfy rate limit) ----------
--- Make a free account at ntfy.sh, create an access token (Account -> Access
--- tokens), then run this in the SQL Editor only (never save it in the repo):
--- insert into public.owner_settings (key, value) values ('ntfy_token', 'PASTE-YOUR-TOKEN-HERE')
---   on conflict (key) do update set value = excluded.value;
--- Also subscribe to your topic while logged in to that account in the ntfy app.
+-- ---------- Check the last send result (200 = Telegram accepted it) ----------
+-- select id, status_code, left(content, 200) as said, created from net._http_response order by id desc limit 3;
 --
--- ---------- Check the last push result ----------
--- select status_code, error_msg, created from net._http_response order by id desc limit 3;
---
--- ---------- Test it (sends one push and adds one test row) ----------
+-- ---------- Test it (sends one message and adds one test row) ----------
 -- select public.log_activity('signup', gen_random_uuid(), 'Test notification');
