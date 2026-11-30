@@ -41,6 +41,11 @@
   .landing .beta-card.cta .btn-primary{background:var(--pq-cedar);color:#fff;}
   .landing .beta-card.cta .btn-primary:hover{background:#c96a34;}
 
+  /* TEMPORARY card numbers for reviewing/reordering. Delete this block to remove them. */
+  .beta-cards{counter-reset:betacard;}
+  .beta-card:not(.cta){position:relative;counter-increment:betacard;}
+  .beta-card:not(.cta)::after{content:counter(betacard);position:absolute;top:10px;right:14px;font-family:var(--pq-mono);font-size:13px;font-weight:700;color:var(--pq-slate);background:var(--pq-line);border-radius:999px;min-width:24px;height:24px;line-height:24px;text-align:center;}
+
   .beta-faq-wrap{padding:0 0 50px;}
   .beta-faq-wrap .landing-section-head{margin-bottom:18px;}
   .beta-faq{max-width:760px;margin:0 auto;padding:0 28px;}
