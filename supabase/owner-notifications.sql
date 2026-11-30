@@ -59,7 +59,9 @@ as $$
 declare
   v_owner constant uuid := '72158799-b0f4-47c9-ac2a-45ffe52db1df';
   v_topic text;
+  v_token text;
   v_last  timestamptz;
+  v_headers jsonb := jsonb_build_object('Content-Type', 'application/json');
 begin
   -- Ignore the owner's own changes, and anything the owner does to another
   -- agent's data while signed in as the owner.
@@ -78,6 +80,14 @@ begin
   insert into public.owner_settings (key, value) values ('ntfy_last_sent', now()::text)
     on conflict (key) do update set value = excluded.value;
 
+  -- Optional ntfy access token (a free ntfy.sh account). Supabase sends from
+  -- IP addresses shared with many other projects, and ntfy.sh rate-limits
+  -- anonymous senders by IP (HTTP 429). Signed-in senders are limited per user.
+  select value into v_token from public.owner_settings where key = 'ntfy_token';
+  if v_token is not null and v_token <> '' then
+    v_headers := v_headers || jsonb_build_object('Authorization', 'Bearer ' || v_token);
+  end if;
+
   perform net.http_post(
     url     := 'https://ntfy.sh',
     body    := jsonb_build_object(
@@ -86,7 +96,7 @@ begin
                  'message', 'There is an update. Open your admin page to see it.',
                  'click',   'https://flyerbox.net/admin'
                ),
-    headers := jsonb_build_object('Content-Type', 'application/json')
+    headers := v_headers
   );
 exception when others then
   -- A notification problem must never block an agent from saving their work.
@@ -182,6 +192,16 @@ create trigger qr_codes_activity
 -- ---------- Set your topic (run separately, with YOUR topic) ----------
 -- insert into public.owner_settings (key, value) values ('ntfy_topic', 'PASTE-YOUR-TOPIC-HERE')
 --   on conflict (key) do update set value = excluded.value;
+--
+-- ---------- If pushes fail with HTTP 429 (ntfy rate limit) ----------
+-- Make a free account at ntfy.sh, create an access token (Account -> Access
+-- tokens), then run this in the SQL Editor only (never save it in the repo):
+-- insert into public.owner_settings (key, value) values ('ntfy_token', 'PASTE-YOUR-TOKEN-HERE')
+--   on conflict (key) do update set value = excluded.value;
+-- Also subscribe to your topic while logged in to that account in the ntfy app.
+--
+-- ---------- Check the last push result ----------
+-- select status_code, error_msg, created from net._http_response order by id desc limit 3;
 --
 -- ---------- Test it (sends one push and adds one test row) ----------
 -- select public.log_activity('signup', gen_random_uuid(), 'Test notification');
