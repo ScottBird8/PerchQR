@@ -157,6 +157,7 @@ table.users tr:last-child td{border-bottom:none;}
   <div class="view-tabs">
     <button class="view-tab active" data-view="users">Users</button>
     <button class="view-tab" data-view="todo">To do <span id="todoBadge" class="badge hidden" style="margin-left:4px;background:#fbf1dc;color:#7a5410;"></span></button>
+    <button class="view-tab" data-view="activity">Activity <span id="activityBadge" class="badge hidden" style="margin-left:4px;background:#fbf1dc;color:#7a5410;"></span></button>
     <button class="view-tab" data-view="tiers">Subscription tiers</button>
   </div>
   <div id="consoleMsg"></div>
@@ -182,6 +183,7 @@ table.users tr:last-child td{border-bottom:none;}
   </div>
 
   <div id="todoView" class="hidden"></div>
+  <div id="activityView" class="hidden"></div>
   <div id="tiersView" class="hidden"></div>
 </div>
 
@@ -350,6 +352,7 @@ async function loadAll() {
   renderList();
   renderTiersView();
   loadTodo(); // fills in the "To do" count badge
+  loadActivity(); // fills in the "Activity" count badge
 }
 
 // A small bar + percentage; green when complete, amber otherwise.
@@ -764,9 +767,58 @@ document.querySelectorAll('.view-tab').forEach(btn => btn.addEventListener('clic
   document.getElementById('usersView').classList.toggle('hidden', view !== 'users');
   document.getElementById('todoView').classList.toggle('hidden', view !== 'todo');
   document.getElementById('tiersView').classList.toggle('hidden', view !== 'tiers');
+  document.getElementById('activityView').classList.toggle('hidden', view !== 'activity');
   if (view === 'todo') loadTodo();
+  if (view === 'activity') loadActivity();
   showMsg('');
 }));
+
+// ---------- Activity: what other agents have changed ----------
+// Fed by supabase/owner-notifications.sql (triggers write public.activity_log
+// and send the generic "there is an update" push). Rows newer than the last
+// time this browser marked the list as seen are flagged NEW.
+let ACTIVITY = [];
+const ACTIVITY_SEEN_KEY = 'fb_activity_seen_at';
+function activitySeenAt() { try { return Number(localStorage.getItem(ACTIVITY_SEEN_KEY)) || 0; } catch (e) { return 0; } }
+function markActivitySeen() { try { localStorage.setItem(ACTIVITY_SEEN_KEY, String(Date.now())); } catch (e) { /* private mode: badge just stays */ } }
+
+async function loadActivity() {
+  const el = document.getElementById('activityView');
+  const { data, error } = await sb.from('activity_log').select('id, created_at, kind, agent_id, detail')
+    .order('created_at', { ascending: false }).limit(200);
+  if (error) {
+    console.error(error);
+    el.innerHTML = '<div class="console-msg err">The activity list isn\'t set up in the database yet. Run <code>supabase/owner-notifications.sql</code> in the Supabase SQL Editor, then reload.</div>';
+    document.getElementById('activityBadge').classList.add('hidden');
+    return;
+  }
+  ACTIVITY = data || [];
+  renderActivity();
+}
+
+function renderActivity() {
+  const el = document.getElementById('activityView');
+  const seenAt = activitySeenAt();
+  const isNew = r => new Date(r.created_at).getTime() > seenAt;
+  const fresh = ACTIVITY.filter(isNew).length;
+  const badge = document.getElementById('activityBadge');
+  badge.textContent = fresh;
+  badge.classList.toggle('hidden', !fresh);
+
+  el.innerHTML = `
+    <h1>Activity</h1>
+    <p class="console-sub">New sign-ups and changes other agents have made, newest first. Your own changes aren't listed. Your phone gets one &ldquo;there is an update&rdquo; push at a time; this list has the details.</p>
+    <div style="margin-bottom:12px;"><button class="btn-sm" id="markSeenBtn"${fresh ? '' : ' disabled'}>Mark all as seen</button></div>
+    ${ACTIVITY.length ? ACTIVITY.map(r => `<div class="list-line">
+      <div>
+        <div class="hist-what">${isNew(r) ? '<span class="badge" style="background:#fbf1dc;color:#7a5410;margin-right:6px;">NEW</span>' : ''}${esc(agentName(r.agent_id))}</div>
+        <div class="hist-reason">${esc(r.detail || r.kind)}</div>
+      </div>
+      <div class="hist-when">${esc(fmtDateTime(r.created_at))}</div>
+    </div>`).join('') : '<div class="muted" style="padding:14px 2px;">Nothing yet. New sign-ups and agent changes will show up here.</div>'}`;
+  const btn = document.getElementById('markSeenBtn');
+  if (btn) btn.addEventListener('click', () => { markActivitySeen(); renderActivity(); });
+}
 
 // ---------- To do: location checks ----------
 // Coordinates that auto-fill aren't always exact, so every property lands here
