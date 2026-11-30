@@ -2705,7 +2705,7 @@ async function loadScanStats() {
       html += `<div class="scan-milestone">🎉 FlyerBox has passed ${SCAN_MILESTONE} scans. Time to decide whether to show a scan counter on the home page.</div>`;
     }
   }
-  html += '<div class="scan-note">(Not visible to agents)</div>';
+  html += '<div class="scan-note">(These counters are not visible to agents. The Recent scans list below is visible to them.)</div>';
   box.innerHTML = html;
   box.classList.remove('hidden');
 }
