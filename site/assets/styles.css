@@ -274,6 +274,35 @@ main.content{min-width:0;}
   .hero-video-overlay.small.floating{top:74px;right:10px;}
 }
 
+/* Enlarge button on the listing video (sits left of pause/play) and the
+   enlarged view it opens. See initPropertyVideo in perch.js. */
+.hero-video-overlay .video-expand-btn{
+  position:absolute;bottom:10px;right:48px;z-index:3;padding:0;
+  width:30px;height:30px;border-radius:50%;border:none;cursor:pointer;
+  background:rgba(0,0,0,0.55);color:#fff;display:flex;align-items:center;justify-content:center;
+}
+.hero-video-overlay .video-expand-btn:hover{background:rgba(0,0,0,0.75);}
+.hero-video-overlay .video-expand-btn svg{width:15px;height:15px;}
+.hero-video-overlay .video-expand-btn .icon-close{display:none;}
+.hero-video-overlay.small .video-expand-btn{width:24px;height:24px;bottom:6px;right:34px;}
+.hero-video-overlay.small .video-expand-btn svg{width:12px;height:12px;}
+
+.video-backdrop{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,0.82);}
+/* !important beats the inline position/size set while the video is floating. */
+.hero-video-overlay.enlarged{
+  position:fixed;z-index:1000;transform:translate(-50%,-50%);
+  top:50% !important;left:50% !important;right:auto;bottom:auto;
+  width:94vw !important;height:88vh !important;height:88dvh !important;
+  border:0;border-radius:12px;transition:none;
+}
+.hero-video-overlay.enlarged video{object-fit:contain;}
+.hero-video-overlay.enlarged .video-expand-btn{top:10px;right:10px;bottom:auto;width:44px;height:44px;}
+.hero-video-overlay.enlarged .video-expand-btn svg{width:20px;height:20px;}
+.hero-video-overlay.enlarged .video-expand-btn .icon-expand{display:none;}
+.hero-video-overlay.enlarged .video-expand-btn .icon-close{display:block;}
+.hero-video-overlay.enlarged .video-toggle-btn{width:44px;height:44px;bottom:14px;right:14px;}
+.hero-video-overlay.enlarged .video-toggle-btn svg{width:20px;height:20px;}
+
 .testimonial-block{
   background:var(--maroon-wash);border:1px solid var(--maroon);border-radius:var(--radius);
   padding:24px 26px;margin:20px 0;

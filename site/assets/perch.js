@@ -259,9 +259,51 @@ const Perch = (function () {
 
     video.addEventListener('playing', () => { overlay.classList.remove('needs-tap'); setPaused(false); });
     video.addEventListener('pause', () => setPaused(true));
-    video.addEventListener('ended', () => { floatMinimized(); setPaused(true); });
+    video.addEventListener('ended', () => {
+      if (!overlay.classList.contains('enlarged')) floatMinimized();
+      setPaused(true);
+    });
+
+    // ---- Enlarge button: large view over a dimmed page, without restarting ----
+    const expandBtn = document.getElementById('videoExpandBtn');
+    let backdrop = null;
+    function onEscape(e) { if (e.key === 'Escape') closeEnlarged(); }
+    function setExpandLabel(text) {
+      if (expandBtn) { expandBtn.setAttribute('aria-label', text); expandBtn.title = text; }
+    }
+    function openEnlarged() {
+      clearTimeout(minimizeTimer);
+      backdrop = document.createElement('div');
+      backdrop.className = 'video-backdrop';
+      backdrop.addEventListener('click', (e) => { e.stopPropagation(); closeEnlarged(); });
+      overlay.parentNode.insertBefore(backdrop, overlay);
+      overlay.classList.add('floating', 'enlarged');
+      overlay.classList.remove('small', 'needs-tap');
+      setExpandLabel('Close large video');
+      document.addEventListener('keydown', onEscape);
+      if (video.paused) {
+        setPaused(false);
+        const p = video.play();
+        if (p && p.catch) p.catch(() => { setPaused(true); });
+      }
+    }
+    // Back to the small corner box; a playing video keeps playing there.
+    function closeEnlarged() {
+      overlay.classList.remove('enlarged');
+      if (backdrop) { backdrop.remove(); backdrop = null; }
+      document.removeEventListener('keydown', onEscape);
+      setExpandLabel('Enlarge video');
+      floatMinimized();
+    }
+    if (expandBtn) {
+      expandBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (overlay.classList.contains('enlarged')) closeEnlarged(); else openEnlarged();
+      });
+    }
 
     overlay.addEventListener('click', () => {
+      if (overlay.classList.contains('enlarged')) { if (video.paused) video.play(); else video.pause(); return; }
       if (overlay.classList.contains('needs-tap')) { playFull(); return; }
       if (overlay.classList.contains('small')) { playFull(); return; }
       clearTimeout(minimizeTimer);
@@ -331,7 +373,7 @@ const Perch = (function () {
     if (heroWrap) {
       let touchStartX = null, touchStartY = null;
       heroWrap.addEventListener('touchstart', (e) => {
-        if (e.target.closest('.hero-video-overlay')) { touchStartX = null; return; }
+        if (e.target.closest('.hero-video-overlay, .video-backdrop')) { touchStartX = null; return; }
         touchStartX = e.touches[0].clientX;
         touchStartY = e.touches[0].clientY;
       }, { passive: true });
