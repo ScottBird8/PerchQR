@@ -171,10 +171,10 @@ Deno.serve(async (req) => {
         } catch (_e) { return null; }
       };
 
-      // Only ask for what the sync needs, so an agent with years of sold
-      // listings never crowds the live ones out of the 500-row limit:
-      //   1) everything that isn't closed/expired/canceled/withdrawn
-      //   2) their most recently closed listings (to mark existing ones Sold)
+      // Only live listings (Active / Pending): anything closed, expired,
+      // canceled or withdrawn is not requested, so an agent with years of sold
+      // listings never crowds the live ones out of the 500-row limit. Agents
+      // mark their own listings Sold in FlyerBox.
       // If the MLS rejects the filter, fall back to the unfiltered request.
       const liveFilter = "StandardStatus Ne 'Closed' And StandardStatus Ne 'Expired' And StandardStatus Ne 'Canceled' And StandardStatus Ne 'Withdrawn'";
       let page = await fetchPage(liveFilter, 500);
@@ -183,8 +183,6 @@ Deno.serve(async (req) => {
       if (page && !page.message && page.results.length) {
         filtered = true;
         results = page.results;
-        const closed = await fetchPage("StandardStatus Eq 'Closed'", 100);
-        if (closed && !closed.message) results = results.concat(closed.results);
       } else {
         page = await fetchPage(null, 500);
         if (!page || page.message) {
