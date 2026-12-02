@@ -311,7 +311,7 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
 
     <div class="tab-panel active" id="tab-properties">
       <div class="panel-toolbar">
-        <div></div>
+        <div><a class="btn-sm" id="viewLiveBtn" href="#" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none;">View live site &#8599;</a></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn-sm" id="syncMlsBtn" title="Check your MLS for new listings and status changes">Sync from MLS</button>
           <button class="btn-sm primary" id="addPropertyBtn">+ Add property</button>
@@ -1452,6 +1452,26 @@ const MLS_SYNC_MAX_PER_RUN = 15;
 let mlsSyncRunning = false;
 function normMls(s) { return String(s || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase(); }
 
+// Street-address key for matching a hand-typed listing to the MLS one:
+// "123 North Main Street, Apt 4" and "123 N Main St #4" give the same key.
+// The unit is kept as part of the key so two condos in one building differ.
+const ADDR_WORDS = {
+  north: 'n', south: 's', east: 'e', west: 'w',
+  street: 'st', avenue: 'ave', road: 'rd', drive: 'dr', lane: 'ln', court: 'ct', circle: 'cir',
+  boulevard: 'blvd', place: 'pl', parkway: 'pkwy', terrace: 'ter', highway: 'hwy', trail: 'trl', square: 'sq',
+};
+function normAddr(s) {
+  let a = String(s || '').toLowerCase().replace(/[.,]/g, ' ');
+  let unit = '';
+  a = a.replace(/(?:\b(?:unit|apt|apartment|suite|ste|lot|no)\b\.?\s*#?\s*|#\s*)([a-z0-9-]+)/g, (_m, u) => { unit = u; return ' '; });
+  const base = a.split(/[^a-z0-9]+/).filter(Boolean).map(w => ADDR_WORDS[w] || w).join('');
+  return base ? base + (unit ? '|' + unit : '') : '';
+}
+function priceNum(s) {
+  const n = parseFloat(String(s || '').replace(/[^0-9.]/g, ''));
+  return isNaN(n) ? null : n;
+}
+
 async function callMlsLookup(body) {
   const { data, error } = await sb.functions.invoke('mls-lookup', { body });
   if (error) {
@@ -1518,18 +1538,26 @@ async function syncMlsListings(manual) {
     // Match by MLS number, or by street address for listings typed in by hand
     // without a number (so those aren't duplicated).
     const byMls = new Map(PROPERTIES.filter(p => normMls(p.mls)).map(p => [normMls(p.mls), p]));
-    const byAddr = new Map(PROPERTIES.map(p => [normMls(p.addr), p]));
-    const findExisting = l => byMls.get(normMls(l.mls)) || (normMls(l.addr) ? byAddr.get(normMls(l.addr)) : undefined);
+    const byAddr = new Map(PROPERTIES.filter(p => normAddr(p.addr)).map(p => [normAddr(p.addr), p]));
+    const findExisting = l => byMls.get(normMls(l.mls)) || (normAddr(l.addr) ? byAddr.get(normAddr(l.addr)) : undefined);
     const { data: dismissedRows } = await sb.from('mls_dismissed').select('mls_norm').eq('agent_id', AGENT.id);
     const dismissed = new Set((dismissedRows || []).map(r => r.mls_norm));
 
-    // 1) Existing listings follow the MLS status (never reopening one marked Sold).
+    // 1) Existing listings are left alone except for the things that change in
+    //    the MLS: status (Pending / Sold) and price. Photos, remarks, video and
+    //    anything the agent edited are never overwritten. A Sold listing is
+    //    never reopened.
     let changed = 0;
     for (const l of listings) {
       const p = findExisting(l);
-      if (!p || p.status === 'Sold' || l.bucket === 'Inactive' || p.status === l.bucket) continue;
-      const { error } = await sb.from('properties').update({ status: l.bucket }).eq('id', p.id);
-      if (!error) changed++;
+      if (!p || p.status === 'Sold' || l.bucket === 'Inactive') continue;
+      const patch = {};
+      if (p.status !== l.bucket) patch.status = l.bucket;
+      const mlsPrice = priceNum(l.price), curPrice = priceNum(p.price);
+      if (mlsPrice && curPrice && mlsPrice !== curPrice) patch.price = l.price;
+      if (!Object.keys(patch).length) continue;
+      const { error } = await sb.from('properties').update(patch).eq('id', p.id);
+      if (!error) { changed++; Object.assign(p, patch); }
     }
 
     // 2) New Active/Pending listings (not already here, not deleted before).
@@ -1540,6 +1568,19 @@ async function syncMlsListings(manual) {
       if ((l.bucket !== 'Active' && l.bucket !== 'Pending') || findExisting(l) || dismissed.has(k) || seen.has(k)) continue;
       seen.add(k); fresh.push(l);
     }
+    // First sync on this device for an agent who already has listings: show what
+    // would be imported and ask once, in case a listing matches nothing by number
+    // or address. After that, new listings come in automatically.
+    const firstKey = 'fb_mls_first_' + AGENT.id;
+    let seenFirst = false;
+    try { seenFirst = !!localStorage.getItem(firstKey); } catch (_e) { seenFirst = true; }
+    if (!manual && !seenFirst && fresh.length && PROPERTIES.length) {
+      const shown = fresh.slice(0, 12).map(l => '• ' + (l.addr || 'MLS #' + l.mls)).join('\n');
+      const ok = window.confirm(`We found ${fresh.length} listing${fresh.length === 1 ? '' : 's'} in your MLS that ${fresh.length === 1 ? "isn't" : "aren't"} in FlyerBox yet:\n\n${shown}${fresh.length > 12 ? '\n…and ' + (fresh.length - 12) + ' more' : ''}\n\nImport ${fresh.length === 1 ? 'it' : 'them'} now?\n\n(Cancel to skip for now. Your existing listings are never changed except for price and status.)`);
+      if (!ok) { mlsSyncBanner(changed ? `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}.` : '', true); if (changed) await loadProperties(); return; }
+    }
+    try { localStorage.setItem(firstKey, '1'); } catch (_e) { /* ignore */ }
+
     const batch = fresh.slice(0, MLS_SYNC_MAX_PER_RUN);
     let added = 0, failed = 0;
     for (let i = 0; i < batch.length; i++) {
@@ -1556,7 +1597,7 @@ async function syncMlsListings(manual) {
     if (added || changed) {
       let msg = '';
       if (added) msg += `Imported ${added} listing${added === 1 ? '' : 's'} from your MLS. Add a video to each one. `;
-      if (changed) msg += `Updated the status of ${changed} listing${changed === 1 ? '' : 's'}. `;
+      if (changed) msg += `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}. `;
       if (failed) msg += `${failed} couldn't be imported. `;
       if (left > 0) msg += `${left} more will come in when you click Sync from MLS. `;
       mlsSyncBanner(msg.trim(), true);
@@ -1578,6 +1619,8 @@ document.getElementById('syncMlsBtn').addEventListener('click', () => syncMlsLis
 
 function renderPropertyList() {
   const listEl = document.getElementById('propertyList');
+  const liveBtn = document.getElementById('viewLiveBtn');
+  if (liveBtn && AGENT) liveBtn.href = '/' + AGENT.slug;
   renderCompletionCard();
   if (!PROPERTIES.length) { listEl.innerHTML = '<div class="state-msg-inline">No properties yet — add your first one above.</div>'; return; }
   listEl.innerHTML = PROPERTIES.map(p => {
@@ -1605,7 +1648,7 @@ function renderPropertyList() {
           <option value="Pending"${p.status === 'Pending' ? ' selected' : ''}>Pending</option>
           <option value="Sold"${p.status === 'Sold' ? ' selected' : ''}>Sold</option>
         </select>
-        <button class="btn-sm" data-preview="${p.id}">Preview</button>
+        <button class="btn-sm" data-preview="${p.id}">View live site &#8599;</button>
         <button class="btn-sm" data-edit="${p.id}">Edit</button>
         <button class="btn-sm danger" data-delete="${p.id}">Delete</button>
       </div>

@@ -155,7 +155,7 @@ Deno.serve(async (req) => {
     // with the normal { mlsNumber } call below, so no single request has to
     // download dozens of photos.
     if (reqBody.action === 'list') {
-      const select = 'ListingId,StandardStatus,MlsStatus,UnparsedFirstLineAddress,City';
+      const select = 'ListingId,StandardStatus,MlsStatus,UnparsedFirstLineAddress,City,ListPrice,CurrentPrice';
       const res = await fetch(
         `${API_BASE}/v1/my/listings?_limit=500&_pagination=1&_orderby=-ModificationTimestamp&_select=${select}`,
         { headers: sparkHeaders }
@@ -179,6 +179,7 @@ Deno.serve(async (req) => {
           bucket: bucketOf(f),
           addr: f.UnparsedFirstLineAddress || '',
           city: f.City || '',
+          price: money(f.ListPrice ?? f.CurrentPrice),
         }));
       // Safety valve: if this connection is somehow returning other agents'
       // listings too, stop instead of importing strangers' homes.
