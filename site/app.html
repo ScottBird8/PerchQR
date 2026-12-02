@@ -372,7 +372,10 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
 
     <div class="tab-panel" id="tab-homepage">
       <div class="overlay-card" style="max-width:560px;padding:24px;">
-        <h2 style="font-size:16px;">Home page welcome video</h2>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+          <h2 style="font-size:16px;margin:0;">Home page welcome video</h2>
+          <a class="btn-sm" id="viewHomeBtn" href="#" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none;">View my home page &#8599;</a>
+        </div>
         <p class="field-hint" style="margin-bottom:16px;">Optional. This is your chance to introduce yourself: who you are, your experience, what you like to do. It's shown at the top of your homepage. If you don't upload one, that space is simply left out.</p>
 
         <div class="field" style="margin-bottom:8px;">
@@ -1621,6 +1624,8 @@ function renderPropertyList() {
   const listEl = document.getElementById('propertyList');
   const liveBtn = document.getElementById('viewLiveBtn');
   if (liveBtn && AGENT) liveBtn.href = '/' + AGENT.slug;
+  const homeBtn = document.getElementById('viewHomeBtn');
+  if (homeBtn && AGENT) homeBtn.href = '/' + AGENT.slug;
   renderCompletionCard();
   if (!PROPERTIES.length) { listEl.innerHTML = '<div class="state-msg-inline">No properties yet — add your first one above.</div>'; return; }
   listEl.innerHTML = PROPERTIES.map(p => {
