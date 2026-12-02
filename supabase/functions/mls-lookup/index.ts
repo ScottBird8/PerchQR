@@ -36,16 +36,43 @@ const OIDC_CLIENT_SECRET = Deno.env.get('SPARK_OIDC_CLIENT_SECRET') || '';
 // refreshing it first when it's within 5 minutes of expiring (Spark rotates
 // the refresh token on every refresh, so the new one is saved right away).
 // Returns null when there's no usable connection — the agent must reconnect.
+//
+// Only ONE request may refresh at a time: the dashboard makes several calls
+// at once (listing import + profile fill), and if two of them refreshed with
+// the same refresh token, Spark treats the reuse as suspicious and cancels the
+// whole connection ("The token you provided is invalid. A new authorization
+// is required."). A request claims the refresh by bumping updated_at
+// (conditional update); the others wait for the new token to appear.
 async function getOidcAccessToken(admin: any, agentId: string): Promise<string | null> {
-  const { data: row } = await admin
-    .from('spark_oidc_tokens')
-    .select('access_token, refresh_token, expires_at')
-    .eq('agent_id', agentId)
-    .maybeSingle();
-  if (!row) return null;
-  const expiresMs = row.expires_at ? new Date(row.expires_at).getTime() : 0;
-  if (expiresMs - Date.now() > 5 * 60 * 1000) return row.access_token;
-  if (!row.refresh_token || !OIDC_CLIENT_ID || !OIDC_CLIENT_SECRET) return null;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const { data: row } = await admin
+      .from('spark_oidc_tokens')
+      .select('access_token, refresh_token, expires_at, updated_at')
+      .eq('agent_id', agentId)
+      .maybeSingle();
+    if (!row) return null;
+    const expiresMs = row.expires_at ? new Date(row.expires_at).getTime() : 0;
+    if (expiresMs - Date.now() > 5 * 60 * 1000) return row.access_token;
+    if (!row.refresh_token || !OIDC_CLIENT_ID || !OIDC_CLIENT_SECRET) return null;
+
+    // Someone touched this row in the last 20 seconds and the token is still
+    // old: another request is refreshing right now. Wait for it.
+    const touchedMs = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+    if (Date.now() - touchedMs < 20 * 1000) { await new Promise(r => setTimeout(r, 1500)); continue; }
+
+    const { data: claimed } = await admin
+      .from('spark_oidc_tokens')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('agent_id', agentId)
+      .eq('updated_at', row.updated_at)
+      .select('agent_id');
+    if (!claimed || !claimed.length) { await new Promise(r => setTimeout(r, 1500)); continue; }
+    return await refreshOidcToken(admin, agentId, row);
+  }
+  return null;
+}
+
+async function refreshOidcToken(admin: any, agentId: string, row: any): Promise<string | null> {
 
   const res = await fetch(`${AUTH_BASE}/openid/token`, {
     method: 'POST',
@@ -78,7 +105,15 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-function json(body: unknown, status = 200) {
+// Spark's wording when a connection has been cancelled/expired; replaced with
+// a plain instruction the agent can act on.
+const RECONNECT_MSG = 'Your Flexmls connection needs to be renewed. Go to the Connect MLS tab and click "Reconnect your Flexmls account".';
+const SPARK_AUTH_PROBLEM = /token you provided is invalid|new authorization is required|invalid[_ ]token|token (has )?expired/i;
+
+function json(body: any, status = 200) {
+  if (body && typeof body.error === 'string' && SPARK_AUTH_PROBLEM.test(body.error)) {
+    body = { ...body, error: RECONNECT_MSG, reconnect: true };
+  }
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },

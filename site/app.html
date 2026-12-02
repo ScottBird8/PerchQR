@@ -1448,8 +1448,13 @@ async function loadProperties() {
   PROPERTIES = data || [];
   renderPropertyList();
   refreshCompletion();
-  syncMlsListings(false).catch(e => console.error('MLS sync', e)); // once per login; see below
-  syncMlsProfile(false).catch(e => console.error('MLS profile', e)); // fills empty profile fields
+  // Once per login: listings first, then empty profile fields. One after the
+  // other, never at the same time (parallel MLS calls can collide while the
+  // MLS connection is being renewed).
+  syncMlsListings(false)
+    .catch(e => console.error('MLS sync', e))
+    .then(() => syncMlsProfile(false))
+    .catch(e => console.error('MLS profile', e));
 }
 
 /* ============================================================
@@ -1716,7 +1721,7 @@ function renderPropertyList() {
       p.matterport_url ? '<span class="chip ok">3D tour</span>' : '<span class="chip">No 3D tour</span>',
     ];
     return `<div class="list-row" data-id="${p.id}">
-      <div class="row-thumb"><img src="${Perch.esc(p.hero_photo_url || '')}" alt=""></div>
+      <div class="row-thumb">${p.hero_photo_url ? `<img src="${Perch.esc(p.hero_photo_url)}" alt="">` : ''}</div>
       <div class="row-main">
         <div class="row-addr">${Perch.esc(p.addr)}</div>
         <div class="row-meta">${Perch.esc(p.price)} &middot; ${Perch.TYPE_LABEL[p.type] || p.type}${p.mls ? ' &middot; MLS #' + Perch.esc(p.mls) : ''}</div>
