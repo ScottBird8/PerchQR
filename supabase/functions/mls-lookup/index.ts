@@ -551,7 +551,12 @@ Deno.serve(async (req) => {
         status: mapStatus(f.StandardStatus, f.MlsStatus),
         type: mapType(f.PropertyType, f.PropertySubType),
         // "lease" for rentals (e.g. Property Type "Residential Lease"), else "sale".
-        listing_kind: isLease(f) ? 'lease' : 'sale',
+        // Backup: a non-land listing priced under $20,000 can only be monthly
+        // rent (some boards don't say "lease" in the type fields we read).
+        listing_kind: (isLease(f) || (mapType(f.PropertyType, f.PropertySubType) !== 'land'
+          && Number(f.ListPrice ?? f.CurrentPrice) > 0 && Number(f.ListPrice ?? f.CurrentPrice) < 20000)) ? 'lease' : 'sale',
+        // What the MLS calls this listing's type (to tune rental detection).
+        mls_type_text: ['PropertyType', 'PropertySubType', 'PropertyClass'].map(k => f[k]).filter(Boolean).join(' / '),
         mls: f.ListingId || cleanMls,
         beds: f.BedsTotal != null ? String(f.BedsTotal) : '',
         baths: f.BathroomsTotalDecimal != null ? String(f.BathroomsTotalDecimal) : '',
