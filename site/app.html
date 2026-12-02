@@ -1458,13 +1458,14 @@ async function loadProperties() {
    automatically, and statuses follow the MLS (Pending / Sold).
    - Listings the agent deleted are remembered (mls_dismissed) so they
      don't come back.
-   - At most MLS_SYNC_MAX_PER_RUN new listings per run (each one downloads
-     its photos); the rest come in on the next run / "Sync from MLS".
+   - All new listings come in on one run (each one downloads its photos, so
+     the banner counts them and asks the agent to keep the page open).
+     MLS_SYNC_MAX_PER_RUN matches the Edge Function's MAX_LIVE_LISTINGS.
    - Only the agent's own dashboard syncs (not the owner viewing someone).
    - The Edge Function ("list" action in mls-lookup) refuses to import if the
      feed returns an implausible number of listings.
    ============================================================ */
-const MLS_SYNC_MAX_PER_RUN = 15;
+const MLS_SYNC_MAX_PER_RUN = 60;
 let mlsSyncRunning = false;
 function normMls(s) { return String(s || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase(); }
 
@@ -1546,7 +1547,8 @@ async function syncMlsListings(manual) {
   mlsSyncRunning = true;
   const btn = document.getElementById('syncMlsBtn');
   if (btn) btn.disabled = true;
-  try { sessionStorage.setItem(flag, '1'); } catch (_e) { /* ignore */ }
+  // The once-per-session marker is only set once a run FINISHES, so a run cut
+  // short (page reloaded, agent clicked away) starts again on the next load.
   try {
     mlsSyncBanner('Checking your MLS for listings&hellip;');
     const { listings } = await callMlsLookup({ action: 'list' });
@@ -1593,39 +1595,50 @@ async function syncMlsListings(manual) {
     if (!manual && !seenFirst && fresh.length && PROPERTIES.length) {
       const shown = fresh.slice(0, 12).map(l => '• ' + (l.addr || 'MLS #' + l.mls)).join('\n');
       const ok = window.confirm(`We found ${fresh.length} listing${fresh.length === 1 ? '' : 's'} in your MLS that ${fresh.length === 1 ? "isn't" : "aren't"} in FlyerBox yet:\n\n${shown}${fresh.length > 12 ? '\n…and ' + (fresh.length - 12) + ' more' : ''}\n\nImport ${fresh.length === 1 ? 'it' : 'them'} now?\n\n(Cancel to skip for now. Your existing listings are never changed except for price and status.)`);
-      if (!ok) { mlsSyncBanner(changed ? `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}.` : '', true); if (changed) await loadProperties(); return; }
+      if (!ok) { try { sessionStorage.setItem(flag, '1'); } catch (_e) { /* ignore */ } mlsSyncBanner(changed ? `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}.` : '', true); if (changed) await loadProperties(); return; }
     }
     try { localStorage.setItem(firstKey, '1'); } catch (_e) { /* ignore */ }
 
+    // All new listings in one run (the "list" action already refuses an
+    // implausible number), one at a time, with a running count.
     const batch = fresh.slice(0, MLS_SYNC_MAX_PER_RUN);
-    let added = 0, failed = 0;
+    let added = 0;
+    const failures = []; // "123 Main St (reason)"
     for (let i = 0; i < batch.length; i++) {
-      mlsSyncBanner(`Importing your listings from the MLS&hellip; ${i + 1} of ${batch.length}`);
+      mlsSyncBanner(`Importing your listings from the MLS&hellip; ${i + 1} of ${batch.length}. Please keep this page open.`);
       try {
         const out = await callMlsLookup({ mlsNumber: batch[i].mls });
         const { error } = await sb.from('properties').insert(propertyRowFromMls(out.data));
         if (error) throw error;
         added++;
-      } catch (e) { failed++; console.error('MLS import failed for', batch[i].mls, e); }
+      } catch (e) {
+        console.error('MLS import failed for', batch[i].mls, e);
+        failures.push(`${batch[i].addr || 'MLS #' + batch[i].mls} (${(e && e.message) || 'unknown error'})`);
+      }
     }
+    try { sessionStorage.setItem(flag, '1'); } catch (_e) { /* ignore */ }
 
     const left = fresh.length - batch.length;
+    const failedMsg = failures.length
+      ? `${failures.length} couldn't be imported: ${failures.map(f => Perch.esc(f)).join('; ')}. Click Sync from MLS to try ${failures.length === 1 ? 'it' : 'them'} again. `
+      : '';
     if (added || changed) {
       let msg = '';
       if (added) msg += `Imported ${added} listing${added === 1 ? '' : 's'} from your MLS. Add a video to each one. `;
       if (changed) msg += `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}. `;
-      if (failed) msg += `${failed} couldn't be imported. `;
+      msg += failedMsg;
       if (left > 0) msg += `${left} more will come in when you click Sync from MLS. `;
       mlsSyncBanner(msg.trim(), true);
       await loadProperties();
-    } else if (failed) {
-      mlsSyncBanner(`${failed} listing${failed === 1 ? '' : 's'} couldn't be imported from your MLS right now.`, true);
+    } else if (failures.length) {
+      mlsSyncBanner(failedMsg.trim(), true);
     } else {
       mlsSyncBanner(manual ? 'Your listings are up to date with the MLS.' : '', manual);
     }
   } catch (err) {
     console.error('MLS sync failed', err);
-    mlsSyncBanner(manual ? `Couldn't sync with your MLS: ${Perch.esc(err.message || 'unknown error')}` : '', manual);
+    // Shown on automatic runs too, so a stop is never silent.
+    mlsSyncBanner(`Couldn't check your MLS for listings right now: ${Perch.esc(err.message || 'unknown error')}. Click Sync from MLS to try again.`, true);
   } finally {
     mlsSyncRunning = false;
     if (btn) btn.disabled = false;
