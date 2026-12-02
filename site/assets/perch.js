@@ -503,7 +503,7 @@ const Perch = (function () {
       { key: 'listings', label: 'Listings added', done: listings.length > 0, tab: 'properties', todo: 'Add your first listing' },
       {
         key: 'listingvideos',
-        label: 'Welcome video on your listings',
+        label: 'Listing videos',
         done: tracked.length > 0 && withVideo === tracked.length,
         detail: tracked.length ? `${withVideo} of ${tracked.length}` : 'add a listing first',
         tab: 'properties',
