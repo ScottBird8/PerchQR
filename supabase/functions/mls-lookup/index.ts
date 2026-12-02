@@ -156,13 +156,41 @@ Deno.serve(async (req) => {
     // download dozens of photos.
     if (reqBody.action === 'list') {
       const select = 'ListingId,StandardStatus,MlsStatus,UnparsedFirstLineAddress,City,ListPrice,CurrentPrice';
-      const res = await fetch(
-        `${API_BASE}/v1/my/listings?_limit=500&_pagination=1&_orderby=-ModificationTimestamp&_select=${select}`,
-        { headers: sparkHeaders }
-      );
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || !body?.D?.Success) {
-        return json({ error: `Couldn't list your MLS listings (${body?.D?.Message || 'HTTP ' + res.status}).` }, 502);
+      // One page of results, optionally filtered. Returns null on any failure so
+      // callers can fall back instead of breaking the sync.
+      const fetchPage = async (filter: string | null, limit: number): Promise<{ results: any[]; message?: string } | null> => {
+        const f = filter ? `&_filter=${encodeURIComponent(filter)}` : '';
+        try {
+          const r = await fetch(
+            `${API_BASE}/v1/my/listings?_limit=${limit}&_pagination=1&_orderby=-ModificationTimestamp&_select=${select}${f}`,
+            { headers: sparkHeaders }
+          );
+          const b = await r.json().catch(() => ({}));
+          if (!r.ok || !b?.D?.Success) return { results: [], message: b?.D?.Message || 'HTTP ' + r.status };
+          return { results: b.D.Results || [] };
+        } catch (_e) { return null; }
+      };
+
+      // Only ask for what the sync needs, so an agent with years of sold
+      // listings never crowds the live ones out of the 500-row limit:
+      //   1) everything that isn't closed/expired/canceled/withdrawn
+      //   2) their most recently closed listings (to mark existing ones Sold)
+      // If the MLS rejects the filter, fall back to the unfiltered request.
+      const liveFilter = "StandardStatus Ne 'Closed' And StandardStatus Ne 'Expired' And StandardStatus Ne 'Canceled' And StandardStatus Ne 'Withdrawn'";
+      let page = await fetchPage(liveFilter, 500);
+      let results: any[] = [];
+      let filtered = false;
+      if (page && !page.message && page.results.length) {
+        filtered = true;
+        results = page.results;
+        const closed = await fetchPage("StandardStatus Eq 'Closed'", 100);
+        if (closed && !closed.message) results = results.concat(closed.results);
+      } else {
+        page = await fetchPage(null, 500);
+        if (!page || page.message) {
+          return json({ error: `Couldn't list your MLS listings (${page?.message || 'network error'}).` }, 502);
+        }
+        results = page.results;
       }
       // Sold/closed listings are only used to mark existing ones Sold; anything
       // expired/withdrawn/canceled is "Inactive" and left alone.
@@ -171,7 +199,7 @@ Deno.serve(async (req) => {
         if (/expired|withdrawn|cancel|delete|hold|incomplete|off market/.test(s)) return 'Inactive';
         return mapStatus(f?.StandardStatus, f?.MlsStatus);
       };
-      const listings = (body.D.Results || [])
+      const listings = results
         .map((r: any) => r?.StandardFields || {})
         .filter((f: any) => f.ListingId)
         .map((f: any) => ({
@@ -187,7 +215,7 @@ Deno.serve(async (req) => {
       if (live > MAX_LIVE_LISTINGS) {
         return json({ error: `Your MLS connection returned ${live} active listings, which is too many to all be yours, so nothing was imported.` }, 409);
       }
-      return json({ listings });
+      return json({ listings, filtered });
     }
 
     const { mlsNumber } = reqBody;
