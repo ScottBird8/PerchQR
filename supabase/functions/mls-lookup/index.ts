@@ -461,10 +461,24 @@ Deno.serve(async (req) => {
         { headers: sparkHeaders }
       );
       const photosJson = await photosRes.json();
+      let allPhotos: any[] = photosJson?.D?.Results || [];
       if (!photosRes.ok || photosJson?.D?.Success === false) {
         photoProblem = photosJson?.D?.Message || `Spark returned HTTP ${photosRes.status}`;
+        // Fallback: some connections (e.g. a co-listing agent's) are refused
+        // the photos endpoint but may get photos expanded on the listing
+        // record itself. Try that before giving up.
+        try {
+          const altRes = await fetch(`${API_BASE}/v1/listings/${listing.Id}?_expand=Photos`, { headers: sparkHeaders });
+          const altJson = await altRes.json().catch(() => ({}));
+          const altPhotos = altJson?.D?.Results?.[0]?.StandardFields?.Photos;
+          if (altRes.ok && altJson?.D?.Success !== false && Array.isArray(altPhotos) && altPhotos.length) {
+            allPhotos = altPhotos;
+            photoProblem = '';
+          } else if (altJson?.D?.Message) {
+            photoProblem += ` / second try: ${altJson.D.Message}`;
+          }
+        } catch (_e) { /* keep the first problem */ }
       }
-      const allPhotos = photosJson?.D?.Results || [];
       photoCount = allPhotos.length;
       const primary = allPhotos.find((p: any) => p.Primary);
       const rest = allPhotos.filter((p: any) => !p.Primary).slice(0, 10);
