@@ -490,7 +490,7 @@ const Perch = (function () {
     // (listings, then their videos), Testimonials, Home Page, QR Codes.
     const items = [
       { key: 'profile', label: 'Profile and logo', done: !!(agent && agent.headshot_url && agent.logo_url && agent.brokerage_name), tab: 'profile', todo: 'Add your photo, logo and brokerage' },
-      { key: 'mls', label: 'Flexmls connected', done: !!hasMls, tab: 'mls', todo: 'Connect your Flexmls account' },
+      { key: 'mls', label: 'MLS connected', done: !!hasMls, tab: 'mls', todo: 'Connect your MLS' },
       { key: 'listings', label: 'Listings added', done: listings.length > 0, tab: 'properties', todo: 'Add your first listing' },
       {
         key: 'listingvideos',
