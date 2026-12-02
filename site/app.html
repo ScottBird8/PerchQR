@@ -1237,8 +1237,11 @@ function setBrandColor(hexOrNull) {
   document.getElementById('pf_brand_color').value = shown;
   document.getElementById('pf_brand_hex').value = pfBrandColor || '';
   const pal = Perch.brandPalette(shown);
+  // The sample button shows the agent's own phone once it's entered.
+  const phoneDigits = (document.getElementById('pf_phone').value || '').replace(/\D/g, '');
+  const callLabel = phoneDigits ? 'Call ' + Perch.esc(Perch.formatPhone(phoneDigits)) : 'Call your phone number';
   document.getElementById('pfBrandPreview').innerHTML = `
-    <span style="background:${pal.primary};color:#fff;padding:9px 18px;border-radius:100px;font-weight:600;font-size:13px;">Call (435) 555-0123</span>
+    <span style="background:${pal.primary};color:#fff;padding:9px 18px;border-radius:100px;font-weight:600;font-size:13px;">${callLabel}</span>
     <span style="background:${pal.wash};color:${pal.primary};border:1px solid ${pal.primary};padding:5px 12px;border-radius:100px;font-family:var(--mono);font-size:11px;text-transform:uppercase;">Active</span>
     <span style="color:${pal.primary};font-weight:600;font-size:13px;">${pfBrandColor ? 'Your color' : 'Default color'}</span>`;
 }
@@ -1250,6 +1253,8 @@ document.getElementById('pf_brand_hex').addEventListener('input', (e) => {
   if (/^#[0-9a-fA-F]{6}$/.test(v)) setBrandColor(v);
 });
 document.getElementById('pfBrandReset').addEventListener('click', () => setBrandColor(null));
+// Typing a phone number updates the sample "Call" button right away.
+document.getElementById('pf_phone').addEventListener('input', () => setBrandColor(pfBrandColor));
 
 // Reads the most common clearly-colored pixels from the logo (ignoring
 // white, near-black and gray, which are background/text rather than brand).
