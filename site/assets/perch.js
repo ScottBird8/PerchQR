@@ -486,13 +486,12 @@ const Perch = (function () {
     const listings = properties || [];
     const tracked = listings.filter(p => p.status !== 'Sold');
     const withVideo = tracked.filter(p => p.video_url).length;
+    // Same order as the dashboard tabs: Profile, Connect MLS, Properties
+    // (listings, then their videos), Testimonials, Home Page, QR Codes.
     const items = [
       { key: 'profile', label: 'Profile and logo', done: !!(agent && agent.headshot_url && agent.logo_url && agent.brokerage_name), tab: 'profile', todo: 'Add your photo, logo and brokerage' },
       { key: 'mls', label: 'Flexmls connected', done: !!hasMls, tab: 'mls', todo: 'Connect your Flexmls account' },
       { key: 'listings', label: 'Listings added', done: listings.length > 0, tab: 'properties', todo: 'Add your first listing' },
-      { key: 'testimonials', label: 'Testimonials', done: (testimonialCount || 0) > 0, tab: 'testimonials', todo: 'Add a client testimonial' },
-      { key: 'homevideo', label: 'Homepage video', done: !!hasHomeVideo, tab: 'homepage', todo: 'Add a welcome video to your homepage' },
-      { key: 'qr', label: 'QR code created', done: (qrCount || 0) > 0, tab: 'qr', todo: 'Create your QR code' },
       {
         key: 'listingvideos',
         label: 'Welcome video on your listings',
@@ -501,6 +500,9 @@ const Perch = (function () {
         tab: 'properties',
         todo: 'Add a welcome video to each listing',
       },
+      { key: 'testimonials', label: 'Testimonials', done: (testimonialCount || 0) > 0, tab: 'testimonials', todo: 'Add a client testimonial' },
+      { key: 'homevideo', label: 'Homepage video', done: !!hasHomeVideo, tab: 'homepage', todo: 'Add a welcome video to your homepage' },
+      { key: 'qr', label: 'QR code created', done: (qrCount || 0) > 0, tab: 'qr', todo: 'Create your QR code' },
     ];
     const done = items.filter(i => i.done).length;
     return { items, done, total: items.length, percent: Math.round(done / items.length * 100) };
