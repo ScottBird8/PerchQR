@@ -1518,6 +1518,46 @@ function mlsSyncBanner(html, dismissable) {
 }
 
 // A listing the lookup returned -> a properties row (same shape the form saves).
+// "Resync with MLS" on one listing: replace its details and photos with the
+// current MLS version. Kept as-is: the welcome video, testimonial, original
+// price, and a location that's already set (it may have been checked by hand);
+// a 3D tour link is only replaced when the MLS has one.
+async function resyncListingFromMls(id, btn) {
+  const p = PROPERTIES.find(x => x.id === id);
+  if (!p || !p.mls) return;
+  if (!confirm(`Update ${p.addr} with the current details and photos from the MLS?\n\nThis replaces the description, facts and photos with what's in the MLS. Your welcome video stays.`)) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+  try {
+    const out = await callMlsLookup({ mlsNumber: p.mls });
+    // The raw MLS values (not propertyRowFromMls, which fills placeholders
+    // like "Contact me for details." that must never overwrite real text).
+    const fresh = (out && out.data) || {};
+    const patch = {};
+    for (const k of ['addr', 'city', 'price', 'status', 'type', 'mls', 'beds', 'baths', 'sqft', 'lot',
+                     'subdivision', 'year_built', 'listed', 'blurb', 'public_remarks', 'facts', 'rooms']) {
+      const v = fresh[k];
+      if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)) patch[k] = v;
+    }
+    if (p.status === 'Sold') delete patch.status; // never reopen a Sold listing
+    if (fresh.hero_photo_url || (fresh.gallery_photo_urls || []).length) {
+      patch.hero_photo_url = fresh.hero_photo_url;
+      patch.gallery_photo_urls = fresh.gallery_photo_urls || [];
+    }
+    if (fresh.matterport_url) patch.matterport_url = fresh.matterport_url;
+    if (p.lat == null && fresh.lat != null) { patch.lat = fresh.lat; patch.lng = fresh.lng; }
+    const { error } = await sb.from('properties').update(patch).eq('id', id);
+    if (error) throw error;
+    const notes = (out.data && out.data.notes) || [];
+    toast(`${p.addr} updated from the MLS.${patch.hero_photo_url ? '' : ' No photos came back from the MLS.'}`);
+    if (notes.length) console.info('MLS notes for', p.addr, notes);
+    await loadProperties();
+  } catch (err) {
+    console.error('Resync failed', err);
+    toast(`Couldn't resync ${p.addr}: ${err.message || 'unknown error'}`);
+    if (btn) { btn.disabled = false; btn.textContent = 'Resync with MLS'; }
+  }
+}
+
 function propertyRowFromMls(p) {
   const id = slugify(p.addr || 'listing') + '-' + randSuffix();
   return {
@@ -1736,6 +1776,7 @@ function renderPropertyList() {
           <option value="Sold"${p.status === 'Sold' ? ' selected' : ''}>Sold</option>
         </select>
         <button class="btn-sm" data-preview="${p.id}">View live site &#8599;</button>
+        ${p.mls && AGENT_SELF && AGENT.id === AGENT_SELF.id ? `<button class="btn-sm" data-resync="${p.id}" title="Update this listing's details and photos from the MLS">Resync with MLS</button>` : ''}
         <button class="btn-sm" data-edit="${p.id}">Edit</button>
         <button class="btn-sm danger" data-delete="${p.id}">Delete</button>
       </div>
@@ -1769,6 +1810,7 @@ function renderPropertyList() {
   }));
   listEl.querySelectorAll('[data-preview]').forEach(btn => btn.addEventListener('click', () => window.open(`/${AGENT.slug}/listing?id=${encodeURIComponent(btn.dataset.preview)}`, '_blank')));
   listEl.querySelectorAll('[data-edit]').forEach(btn => btn.addEventListener('click', () => openPropertyForm(btn.dataset.edit)));
+  listEl.querySelectorAll('[data-resync]').forEach(btn => btn.addEventListener('click', () => resyncListingFromMls(btn.dataset.resync, btn)));
   listEl.querySelectorAll('[data-delete]').forEach(btn => btn.addEventListener('click', () => deleteProperty(btn.dataset.delete)));
 }
 
