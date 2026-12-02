@@ -289,27 +289,34 @@ Deno.serve(async (req) => {
 
       // Download + re-host an image under this agent's own folder.
       const want = reqBody.want || {};
+      const problems: Record<string, string> = {};
       const rehost = async (src: string, kind: string): Promise<string> => {
-        if (!src) return '';
+        if (!src) { problems[kind] = 'no image in MLS profile'; return ''; }
         try {
           const r = await fetch(src);
-          if (!r.ok) return '';
-          const type = r.headers.get('content-type') || 'image/jpeg';
-          if (!/^image\//i.test(type)) return '';
-          const ext = /png/i.test(type) ? 'png' : /gif/i.test(type) ? 'gif' : /webp/i.test(type) ? 'webp' : 'jpg';
+          if (!r.ok) { problems[kind] = `download HTTP ${r.status}`; return ''; }
+          let type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          // Some image hosts send a generic type; go by the file extension then.
+          if (!type.startsWith('image/')) {
+            if (/text\/html|json/.test(type)) { problems[kind] = `got ${type}, not an image`; return ''; }
+            const m = src.toLowerCase().match(/\.(png|gif|webp|svg|jpe?g)(\?|$)/);
+            type = m ? (m[1] === 'svg' ? 'image/svg+xml' : m[1].startsWith('jp') ? 'image/jpeg' : 'image/' + m[1]) : 'image/jpeg';
+          }
+          const ext = type.includes('png') ? 'png' : type.includes('gif') ? 'gif' : type.includes('webp') ? 'webp' : type.includes('svg') ? 'svg' : 'jpg';
           const path = `${agentId}/profile/mls-${kind}-${Date.now()}.${ext}`;
           const { error: upErr } = await admin.storage.from('property-photos')
             .upload(path, new Uint8Array(await r.arrayBuffer()), { contentType: type, upsert: true });
-          if (upErr) return '';
+          if (upErr) { problems[kind] = `saving failed (${type}): ${upErr.message}`; return ''; }
           return admin.storage.from('property-photos').getPublicUrl(path).data.publicUrl;
-        } catch (_e) { return ''; }
+        } catch (e) { problems[kind] = String((e as Error)?.message || e); return ''; }
       };
 
       const name = str(acc.Name) || [str(acc.FirstName), str(acc.LastName)].filter(Boolean).join(' ') || str(lst.ListAgentFullName);
       const profile = {
         display_name: name,
-        // "Stratum Real Estate Group PLLC (Branch II)" -> drop the branch label.
-        brokerage_name: str(acc.Office || acc.Company || office.Name || lst.ListOfficeName).replace(/\s*\([^)]*\bbranch\b[^)]*\)\s*$/i, ''),
+        // "Stratum Real Estate Group PLLC (Branch II)" -> "Stratum Real Estate Group".
+        brokerage_name: str(acc.Office || acc.Company || office.Name || lst.ListOfficeName).replace(/\s*\([^)]*\bbranch\b[^)]*\)\s*$/i, '')
+          .replace(/,?\s+(p\.?l\.?l\.?c|l\.?l\.?c|l\.?c|inc|corp|co|ltd)\.?$/i, ''),
         phone,
         email,
         license_number: findLicense(acc) || findLicense(office) || str(lst.ListAgentStateLicense),
@@ -326,6 +333,7 @@ Deno.serve(async (req) => {
         hasHeadshot: !!headshotSrc,
         hasLogo: !!logoSrc,
         imageTypes: arr(acc.Images).map(i => str(i?.Type)),
+        imageProblems: problems,
         linkCount: links.length,
       };
       return json({ profile, seen });
