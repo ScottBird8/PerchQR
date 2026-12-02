@@ -216,6 +216,120 @@ Deno.serve(async (req) => {
       return json({ listings, filtered });
     }
 
+    // ---- action "profile": the agent's own MLS member profile -------------
+    // Used by the dashboard to fill in EMPTY profile fields (name, brokerage,
+    // phone, email, license, office address, Google/Facebook links, headshot,
+    // logo). Everything is best effort: Spark's /my/account is the main source,
+    // then their office record, then the list-agent fields on one of their own
+    // listings. Images are only downloaded when the dashboard asks for them
+    // (`want.headshot` / `want.logo`) and are re-hosted in our own Storage.
+    if (reqBody.action === 'profile') {
+      const getJson = async (url: string): Promise<any> => {
+        try {
+          const r = await fetch(url, { headers: sparkHeaders });
+          const b = await r.json().catch(() => ({}));
+          return r.ok && b?.D?.Success !== false ? b?.D?.Results?.[0] || null : null;
+        } catch (_e) { return null; }
+      };
+      const acc = (await getJson(`${API_BASE}/v1/my/account`)) || {};
+      const office = acc.OfficeId ? (await getJson(`${API_BASE}/v1/offices/${encodeURIComponent(acc.OfficeId)}`)) || {} : {};
+      const lst = ((await getJson(`${API_BASE}/v1/my/listings?_limit=1&_orderby=-ModificationTimestamp`)) || {}).StandardFields || {};
+
+      const arr = (v: any): any[] => Array.isArray(v) ? v : [];
+      const str = (v: any): string => (v == null ? '' : String(v)).trim();
+      const pick = (list: any[], typeRe: RegExp | null, valKey: string): string => {
+        const items = list.filter(x => str(x?.[valKey]));
+        const typed = typeRe ? items.find(x => typeRe.test(str(x.Type) + ' ' + str(x.Name))) : null;
+        const chosen = typed || items.find(x => x.Primary) || items[0];
+        return chosen ? str(chosen[valKey]) : '';
+      };
+      // Any field whose name mentions "license" (Spark's account fields vary by MLS).
+      const findLicense = (o: any): string => {
+        for (const [k, v] of Object.entries(o || {})) {
+          if (/licen[cs]e/i.test(k) && v != null && typeof v !== 'object' && str(v) && !/expir|date|type|state$/i.test(k)) return str(v);
+        }
+        return '';
+      };
+      const digits = (s: string) => {
+        const d = s.replace(/\D/g, '');
+        return d.length === 11 && d.startsWith('1') ? d.slice(1) : d;
+      };
+      const isMasked = (s: string) => /\*{2,}|x{3,}/i.test(s);
+
+      const phones = arr(acc.Phones).filter(p => !/fax/i.test(str(p.Type) + str(p.Name)));
+      let phone = digits(pick(phones, /mobile|cell|direct/i, 'Number'));
+      if (phone.length !== 10) phone = digits(str(lst.ListAgentPreferredPhone || lst.ListAgentCellPhone || lst.ListAgentDirectPhone || lst.ListAgentMobilePhone));
+      if (phone.length !== 10) phone = '';
+
+      let email = pick(arr(acc.Emails), null, 'Address');
+      if (!email || isMasked(email)) email = str(lst.ListAgentEmail);
+      if (isMasked(email) || !/@/.test(email)) email = '';
+
+      const addrOf = (o: any): string => {
+        const a = pick(arr(o?.Addresses), /office|work|business|mailing/i, 'Address');
+        if (a) return a.replace(/\s*\n\s*/g, ', ');
+        return '';
+      };
+      let address = addrOf(acc) || addrOf(office);
+      if (!address && lst.ListOfficeAddress1) {
+        address = [str(lst.ListOfficeAddress1), str(lst.ListOfficeCity), [str(lst.ListOfficeStateOrProvince), str(lst.ListOfficePostalCode)].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+      }
+
+      const links = [...arr(acc.Websites), ...arr(acc.SocialMedia), ...arr(office.Websites)]
+        .map(w => str(w?.Uri || w?.Url || w?.Address || w?.Value)).filter(u => /^https?:\/\//i.test(u));
+      const facebook = links.find(u => /facebook\.com|fb\.me/i.test(u)) || '';
+      const google = links.find(u => /g\.page|business\.google|google\.com\/maps|maps\.app\.goo\.gl|goo\.gl\/maps|share\.google/i.test(u)) || '';
+
+      const imgOf = (o: any, typeRe: RegExp): string => {
+        const im = arr(o?.Images).find(i => typeRe.test(str(i?.Type) + ' ' + str(i?.Name)));
+        return im ? str(im.Uri || im.UriLarge || im.Uri800 || im.Uri300) : '';
+      };
+      const headshotSrc = imgOf(acc, /photo|headshot|portrait|agent/i);
+      const logoSrc = imgOf(acc, /logo/i) || imgOf(office, /logo/i);
+
+      // Download + re-host an image under this agent's own folder.
+      const want = reqBody.want || {};
+      const rehost = async (src: string, kind: string): Promise<string> => {
+        if (!src) return '';
+        try {
+          const r = await fetch(src);
+          if (!r.ok) return '';
+          const type = r.headers.get('content-type') || 'image/jpeg';
+          if (!/^image\//i.test(type)) return '';
+          const ext = /png/i.test(type) ? 'png' : /gif/i.test(type) ? 'gif' : /webp/i.test(type) ? 'webp' : 'jpg';
+          const path = `${agentId}/profile/mls-${kind}-${Date.now()}.${ext}`;
+          const { error: upErr } = await admin.storage.from('property-photos')
+            .upload(path, new Uint8Array(await r.arrayBuffer()), { contentType: type, upsert: true });
+          if (upErr) return '';
+          return admin.storage.from('property-photos').getPublicUrl(path).data.publicUrl;
+        } catch (_e) { return ''; }
+      };
+
+      const name = str(acc.Name) || [str(acc.FirstName), str(acc.LastName)].filter(Boolean).join(' ') || str(lst.ListAgentFullName);
+      const profile = {
+        display_name: name,
+        brokerage_name: str(acc.Office || acc.Company || office.Name || lst.ListOfficeName),
+        phone,
+        email,
+        license_number: findLicense(acc) || findLicense(office) || str(lst.ListAgentStateLicense),
+        address_line: address,
+        google_url: google,
+        facebook_url: facebook,
+        headshot_url: want.headshot ? await rehost(headshotSrc, 'headshot') : '',
+        logo_url: want.logo ? await rehost(logoSrc, 'logo') : '',
+      };
+      // Field NAMES only (no values), to help adapt this to each MLS's data.
+      const seen = {
+        account: Object.keys(acc),
+        office: Object.keys(office),
+        hasHeadshot: !!headshotSrc,
+        hasLogo: !!logoSrc,
+        imageTypes: arr(acc.Images).map(i => str(i?.Type)),
+        linkCount: links.length,
+      };
+      return json({ profile, seen });
+    }
+
     const { mlsNumber } = reqBody;
     if (!mlsNumber || typeof mlsNumber !== 'string') return json({ error: 'mlsNumber is required' }, 400);
     const cleanMls = mlsNumber.trim().replace(/'/g, '');

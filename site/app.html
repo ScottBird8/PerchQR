@@ -305,6 +305,7 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
 
         <div class="form-actions" style="justify-content:flex-start;">
           <button class="btn-sm primary" id="profileSaveBtn">Save changes</button>
+          <button class="btn-sm" id="profileMlsBtn" type="button" title="Fill any empty fields from your MLS member profile">Fill in from MLS</button>
         </div>
       </div>
     </div>
@@ -1437,6 +1438,7 @@ async function loadProperties() {
   renderPropertyList();
   refreshCompletion();
   syncMlsListings(false).catch(e => console.error('MLS sync', e)); // once per login; see below
+  syncMlsProfile(false).catch(e => console.error('MLS profile', e)); // fills empty profile fields
 }
 
 /* ============================================================
@@ -1619,6 +1621,57 @@ async function syncMlsListings(manual) {
   }
 }
 document.getElementById('syncMlsBtn').addEventListener('click', () => syncMlsListings(true));
+
+/* ============================================================
+   Profile from the MLS. On the agent's own dashboard (once per browser
+   session) any EMPTY profile field is filled in from their MLS member
+   profile: brokerage, phone, email, license, office address, Google /
+   Facebook links, headshot and logo. Anything the agent already entered is
+   never overwritten; to refill a field from the MLS, clear it, save, and
+   click "Fill in from MLS".
+   ============================================================ */
+const PROFILE_MLS_FIELDS = {
+  brokerage_name: 'brokerage', phone: 'phone', email: 'email', license_number: 'license number',
+  address_line: 'office address', google_url: 'Google link', facebook_url: 'Facebook link',
+  headshot_url: 'headshot', logo_url: 'logo',
+};
+let mlsProfileRunning = false;
+async function syncMlsProfile(manual) {
+  if (mlsProfileRunning || !AGENT || !AGENT_SELF || AGENT.id !== AGENT_SELF.id) return;
+  const flag = 'fb_mls_profile_' + AGENT.id;
+  if (!manual) { try { if (sessionStorage.getItem(flag)) return; } catch (_e) { /* runs each load */ } }
+  const empty = Object.keys(PROFILE_MLS_FIELDS).filter(k => !AGENT[k]);
+  if (!empty.length) { if (manual) toast('Your profile is already filled in. Clear a field and save to refill it from the MLS.'); return; }
+  const { data: cred } = await sb.from('mls_credentials').select('agent_id').eq('agent_id', AGENT.id).maybeSingle();
+  if (!cred) { if (manual) toast('Connect your MLS first (Connect MLS tab).'); return; }
+
+  mlsProfileRunning = true;
+  const btn = document.getElementById('profileMlsBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking your MLS…'; }
+  try { sessionStorage.setItem(flag, '1'); } catch (_e) { /* ignore */ }
+  try {
+    const out = await callMlsLookup({ action: 'profile', want: { headshot: !AGENT.headshot_url, logo: !AGENT.logo_url } });
+    const prof = (out && out.profile) || {};
+    const patch = {};
+    for (const k of empty) if (prof[k]) patch[k] = String(prof[k]).trim();
+    if (!AGENT.display_name && prof.display_name) patch.display_name = prof.display_name;
+    if (!Object.keys(patch).length) { if (manual) toast("Your MLS profile didn't have anything to add."); return; }
+    const { data: updated, error } = await sb.from('agents').update(patch).eq('id', AGENT.id).select().maybeSingle();
+    if (error) throw error;
+    if (updated) { AGENT = updated; AGENT_SELF = updated; }
+    await loadProfile();
+    refreshCompletion();
+    const what = Object.keys(patch).map(k => PROFILE_MLS_FIELDS[k] || 'name');
+    toast(`Filled in from your MLS: ${what.join(', ')}. Check the Profile tab.`);
+  } catch (err) {
+    console.error('MLS profile fill failed', err);
+    if (manual) toast(`Couldn't read your MLS profile: ${err.message || 'unknown error'}`);
+  } finally {
+    mlsProfileRunning = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Fill in from MLS'; }
+  }
+}
+document.getElementById('profileMlsBtn').addEventListener('click', () => syncMlsProfile(true));
 
 function renderPropertyList() {
   const listEl = document.getElementById('propertyList');
