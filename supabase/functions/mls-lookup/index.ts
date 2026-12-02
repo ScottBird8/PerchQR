@@ -190,7 +190,7 @@ Deno.serve(async (req) => {
     // with the normal { mlsNumber } call below, so no single request has to
     // download dozens of photos.
     if (reqBody.action === 'list') {
-      const select = 'ListingId,StandardStatus,MlsStatus,UnparsedFirstLineAddress,City,ListPrice,CurrentPrice';
+      const select = 'ListingId,StandardStatus,MlsStatus,UnparsedFirstLineAddress,City,ListPrice,CurrentPrice,ModificationTimestamp';
       // One page of results, optionally filtered. Returns null on any failure so
       // callers can fall back instead of breaking the sync.
       const fetchPage = async (filter: string | null, limit: number): Promise<{ results: any[]; message?: string } | null> => {
@@ -241,6 +241,7 @@ Deno.serve(async (req) => {
           addr: f.UnparsedFirstLineAddress || '',
           city: f.City || '',
           price: money(f.ListPrice ?? f.CurrentPrice),
+          modified: f.ModificationTimestamp || '',
         }));
       // Safety valve: if this connection is somehow returning other agents'
       // listings too, stop instead of importing strangers' homes.

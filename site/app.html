@@ -1517,11 +1517,30 @@ function mlsSyncBanner(html, dismissable) {
   if (d) d.addEventListener('click', () => mlsSyncBanner(''));
 }
 
-// A listing the lookup returned -> a properties row (same shape the form saves).
-// "Resync with MLS" on one listing: replace its details and photos with the
-// current MLS version. Kept as-is: the welcome video, testimonial, original
-// price, and a location that's already set (it may have been checked by hand);
-// a 3D tour link is only replaced when the MLS has one.
+// The update a fresh MLS lookup makes to an existing listing (used by the
+// "Resync with MLS" button and by the login sync for listings that changed in
+// the MLS). Uses the raw MLS values, not propertyRowFromMls, which fills
+// placeholders like "Contact me for details." that must never overwrite real
+// text. Kept as-is: the welcome video, testimonial, original price, and a
+// location that's already set (it may have been checked by hand); a Sold
+// listing is never reopened; empty MLS fields never blank out existing ones.
+function mlsResyncPatch(p, fresh) {
+  const patch = {};
+  for (const k of ['addr', 'city', 'price', 'status', 'type', 'mls', 'beds', 'baths', 'sqft', 'lot',
+                   'subdivision', 'year_built', 'listed', 'blurb', 'public_remarks', 'facts', 'rooms']) {
+    const v = fresh[k];
+    if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)) patch[k] = v;
+  }
+  if (p.status === 'Sold') delete patch.status;
+  if (fresh.hero_photo_url || (fresh.gallery_photo_urls || []).length) {
+    patch.hero_photo_url = fresh.hero_photo_url || (fresh.gallery_photo_urls || [])[0];
+    patch.gallery_photo_urls = fresh.gallery_photo_urls || [];
+  }
+  if (fresh.matterport_url) patch.matterport_url = fresh.matterport_url;
+  if (p.lat == null && fresh.lat != null) { patch.lat = fresh.lat; patch.lng = fresh.lng; }
+  return patch;
+}
+
 async function resyncListingFromMls(id, btn) {
   const p = PROPERTIES.find(x => x.id === id);
   if (!p || !p.mls) return;
@@ -1529,22 +1548,7 @@ async function resyncListingFromMls(id, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
   try {
     const out = await callMlsLookup({ mlsNumber: p.mls });
-    // The raw MLS values (not propertyRowFromMls, which fills placeholders
-    // like "Contact me for details." that must never overwrite real text).
-    const fresh = (out && out.data) || {};
-    const patch = {};
-    for (const k of ['addr', 'city', 'price', 'status', 'type', 'mls', 'beds', 'baths', 'sqft', 'lot',
-                     'subdivision', 'year_built', 'listed', 'blurb', 'public_remarks', 'facts', 'rooms']) {
-      const v = fresh[k];
-      if (v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)) patch[k] = v;
-    }
-    if (p.status === 'Sold') delete patch.status; // never reopen a Sold listing
-    if (fresh.hero_photo_url || (fresh.gallery_photo_urls || []).length) {
-      patch.hero_photo_url = fresh.hero_photo_url;
-      patch.gallery_photo_urls = fresh.gallery_photo_urls || [];
-    }
-    if (fresh.matterport_url) patch.matterport_url = fresh.matterport_url;
-    if (p.lat == null && fresh.lat != null) { patch.lat = fresh.lat; patch.lng = fresh.lng; }
+    const patch = mlsResyncPatch(p, (out && out.data) || {});
     const { error } = await sb.from('properties').update(patch).eq('id', id);
     if (error) throw error;
     const notes = (out.data && out.data.notes) || [];
@@ -1558,6 +1562,7 @@ async function resyncListingFromMls(id, btn) {
   }
 }
 
+// A listing the lookup returned -> a properties row (same shape the form saves).
 function propertyRowFromMls(p) {
   const id = slugify(p.addr || 'listing') + '-' + randSuffix();
   return {
@@ -1623,6 +1628,47 @@ async function syncMlsListings(manual) {
       if (!error) { changed++; Object.assign(p, patch); }
     }
 
+    // 1b) Listings that CHANGED in the MLS since the last check get a full
+    //     refresh (details, description, photos; see mlsResyncPatch for what's
+    //     kept). Unchanged listings are left alone, so logins stay quick.
+    //     Needs properties.mls_modified_at (supabase/mls-modified.sql) and the
+    //     Edge Function's `modified`; without either this step is skipped.
+    //     The first time a listing is seen its MLS timestamp is only recorded
+    //     (no refresh), unless it has no photos yet.
+    const failures = []; // "123 Main St (reason)"
+    const { error: colErr } = await sb.from('properties').select('mls_modified_at').eq('agent_id', AGENT.id).limit(1);
+    const tracking = !colErr;
+    let refreshed = 0;
+    if (tracking) {
+      const toRefresh = [];
+      for (const l of listings) {
+        const p = findExisting(l);
+        if (!p || !l.modified || p.status === 'Sold' || l.bucket === 'Inactive') continue;
+        const noPhotos = !p.hero_photo_url && !(p.gallery_photo_urls || []).length;
+        if (!p.mls_modified_at) {
+          if (noPhotos) toRefresh.push([p, l]);
+          else await sb.from('properties').update({ mls_modified_at: l.modified }).eq('id', p.id);
+        } else if (new Date(l.modified) > new Date(p.mls_modified_at)) {
+          toRefresh.push([p, l]);
+        }
+      }
+      for (let i = 0; i < toRefresh.length; i++) {
+        const [p, l] = toRefresh[i];
+        mlsSyncBanner(`Updating listings that changed in the MLS&hellip; ${i + 1} of ${toRefresh.length}. Please keep this page open.`);
+        try {
+          const out = await callMlsLookup({ mlsNumber: l.mls });
+          const patch = mlsResyncPatch(p, (out && out.data) || {});
+          patch.mls_modified_at = l.modified;
+          const { error } = await sb.from('properties').update(patch).eq('id', p.id);
+          if (error) throw error;
+          refreshed++; Object.assign(p, patch);
+        } catch (e) {
+          console.error('MLS refresh failed for', l.mls, e);
+          failures.push(`${p.addr || 'MLS #' + l.mls} (${(e && e.message) || 'unknown error'})`);
+        }
+      }
+    }
+
     // 2) New Active/Pending listings (not already here, not deleted before).
     const fresh = [];
     const seen = new Set();
@@ -1640,7 +1686,7 @@ async function syncMlsListings(manual) {
     if (!manual && !seenFirst && fresh.length && PROPERTIES.length) {
       const shown = fresh.slice(0, 12).map(l => '• ' + (l.addr || 'MLS #' + l.mls)).join('\n');
       const ok = window.confirm(`We found ${fresh.length} listing${fresh.length === 1 ? '' : 's'} in your MLS that ${fresh.length === 1 ? "isn't" : "aren't"} in FlyerBox yet:\n\n${shown}${fresh.length > 12 ? '\n…and ' + (fresh.length - 12) + ' more' : ''}\n\nImport ${fresh.length === 1 ? 'it' : 'them'} now?\n\n(Cancel to skip for now. Your existing listings are never changed except for price and status.)`);
-      if (!ok) { try { sessionStorage.setItem(flag, '1'); } catch (_e) { /* ignore */ } mlsSyncBanner(changed ? `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}.` : '', true); if (changed) await loadProperties(); return; }
+      if (!ok) { try { sessionStorage.setItem(flag, '1'); } catch (_e) { /* ignore */ } mlsSyncBanner(changed || refreshed ? `Updated ${changed + refreshed} listing${changed + refreshed === 1 ? '' : 's'} from the MLS.` : '', true); if (changed || refreshed) await loadProperties(); return; }
     }
     try { localStorage.setItem(firstKey, '1'); } catch (_e) { /* ignore */ }
 
@@ -1648,12 +1694,13 @@ async function syncMlsListings(manual) {
     // implausible number), one at a time, with a running count.
     const batch = fresh.slice(0, MLS_SYNC_MAX_PER_RUN);
     let added = 0;
-    const failures = []; // "123 Main St (reason)"
     for (let i = 0; i < batch.length; i++) {
       mlsSyncBanner(`Importing your listings from the MLS&hellip; ${i + 1} of ${batch.length}. Please keep this page open.`);
       try {
         const out = await callMlsLookup({ mlsNumber: batch[i].mls });
-        const { error } = await sb.from('properties').insert(propertyRowFromMls(out.data));
+        const row = propertyRowFromMls(out.data);
+        if (tracking && batch[i].modified) row.mls_modified_at = batch[i].modified;
+        const { error } = await sb.from('properties').insert(row);
         if (error) throw error;
         added++;
       } catch (e) {
@@ -1665,12 +1712,13 @@ async function syncMlsListings(manual) {
 
     const left = fresh.length - batch.length;
     const failedMsg = failures.length
-      ? `${failures.length} couldn't be imported: ${failures.map(f => Perch.esc(f)).join('; ')}. Click Sync from MLS to try ${failures.length === 1 ? 'it' : 'them'} again. `
+      ? `${failures.length} couldn't be updated or imported: ${failures.map(f => Perch.esc(f)).join('; ')}. Click Sync from MLS to try ${failures.length === 1 ? 'it' : 'them'} again. `
       : '';
-    if (added || changed) {
+    if (added || changed || refreshed) {
       let msg = '';
       if (added) msg += `Imported ${added} listing${added === 1 ? '' : 's'} from your MLS. Add a video to each one. `;
       if (changed) msg += `Updated the price or status of ${changed} listing${changed === 1 ? '' : 's'}. `;
+      if (refreshed) msg += `Updated ${refreshed} listing${refreshed === 1 ? '' : 's'} with the latest details and photos from the MLS. `;
       msg += failedMsg;
       if (left > 0) msg += `${left} more will come in when you click Sync from MLS. `;
       mlsSyncBanner(msg.trim(), true);
