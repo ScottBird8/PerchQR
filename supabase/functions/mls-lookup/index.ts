@@ -68,6 +68,10 @@ async function getOidcAccessToken(admin: any, agentId: string): Promise<string |
   return body.access_token;
 }
 
+// Most active+pending listings one agent can plausibly have; more than this
+// from the "list" action means the feed isn't limited to their own listings.
+const MAX_LIVE_LISTINGS = 60;
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -141,11 +145,53 @@ Deno.serve(async (req) => {
       }
     }
 
-    const { mlsNumber } = await req.json();
+    const reqBody = await req.json().catch(() => ({}));
+    const sparkHeaders = { Authorization: `Bearer ${sparkToken}`, Accept: 'application/json' };
+
+    // ---- action "list": every listing this agent has in the MLS ----------
+    // Used by the dashboard's automatic import (see syncMlsListings in
+    // app.html). Returns only a short summary of each listing; the full
+    // details + photos for the ones to import are then fetched one at a time
+    // with the normal { mlsNumber } call below, so no single request has to
+    // download dozens of photos.
+    if (reqBody.action === 'list') {
+      const select = 'ListingId,StandardStatus,MlsStatus,UnparsedFirstLineAddress,City';
+      const res = await fetch(
+        `${API_BASE}/v1/my/listings?_limit=500&_pagination=1&_orderby=-ModificationTimestamp&_select=${select}`,
+        { headers: sparkHeaders }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.D?.Success) {
+        return json({ error: `Couldn't list your MLS listings (${body?.D?.Message || 'HTTP ' + res.status}).` }, 502);
+      }
+      // Sold/closed listings are only used to mark existing ones Sold; anything
+      // expired/withdrawn/canceled is "Inactive" and left alone.
+      const bucketOf = (f: any): string => {
+        const s = ((f?.StandardStatus || '') + ' ' + (f?.MlsStatus || '')).toLowerCase();
+        if (/expired|withdrawn|cancel|delete|hold|incomplete|off market/.test(s)) return 'Inactive';
+        return mapStatus(f?.StandardStatus, f?.MlsStatus);
+      };
+      const listings = (body.D.Results || [])
+        .map((r: any) => r?.StandardFields || {})
+        .filter((f: any) => f.ListingId)
+        .map((f: any) => ({
+          mls: String(f.ListingId),
+          bucket: bucketOf(f),
+          addr: f.UnparsedFirstLineAddress || '',
+          city: f.City || '',
+        }));
+      // Safety valve: if this connection is somehow returning other agents'
+      // listings too, stop instead of importing strangers' homes.
+      const live = listings.filter((l: any) => l.bucket === 'Active' || l.bucket === 'Pending').length;
+      if (live > MAX_LIVE_LISTINGS) {
+        return json({ error: `Your MLS connection returned ${live} active listings, which is too many to all be yours, so nothing was imported.` }, 409);
+      }
+      return json({ listings });
+    }
+
+    const { mlsNumber } = reqBody;
     if (!mlsNumber || typeof mlsNumber !== 'string') return json({ error: 'mlsNumber is required' }, 400);
     const cleanMls = mlsNumber.trim().replace(/'/g, '');
-
-    const sparkHeaders = { Authorization: `Bearer ${sparkToken}`, Accept: 'application/json' };
 
     // Try the number exactly as typed first, then — since MLS numbers with a
     // dash (e.g. "26-274631") are sometimes stored by Spark without it —
