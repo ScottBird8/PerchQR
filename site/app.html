@@ -326,10 +326,16 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
     <div class="tab-panel" id="tab-mls">
       <div class="overlay-card" style="max-width:560px;padding:24px;">
         <h2 style="font-size:16px;">Connect your MLS</h2>
+        <div id="mlsBoardLine" class="field-hint hidden" style="margin-bottom:10px;font-size:14px;"></div>
         <div id="mlsStatus" class="mls-status disconnected">Not connected yet.</div>
 
+        <!-- Shown instead of the Flexmls button when the agent's MLS isn't on Flexmls. -->
+        <div id="mlsUnsupportedBox" class="hidden" style="margin-bottom:18px;">
+          <p class="field-hint" id="mlsUnsupportedText" style="margin-bottom:0;"></p>
+        </div>
+
         <div id="mlsOidcBox" style="margin-bottom:18px;">
-          <p class="field-hint" style="margin-bottom:12px;">
+          <p class="field-hint" id="mlsIntro" style="margin-bottom:12px;">
             Connect your Flexmls account to fill in a listing from its MLS number.
             You'll sign in to Flexmls and approve FlyerBox — one click, nothing to copy or paste.
           </p>
@@ -2263,6 +2269,27 @@ document.getElementById('propertySaveBtn').addEventListener('click', async () =>
 /* ============================================================
    Connect MLS
    ============================================================ */
+// 'flex'    - an MLS we know runs on Flexmls (or the agent is already connected)
+// 'unknown' - no MLS named at sign-up
+// 'other'   - an MLS that isn't on Flexmls (typed in under "Other")
+const FLEXMLS_BOARDS = /washington county|iron county|flex/i;
+function mlsKind(mlsName, connected) {
+  if (connected) return 'flex';
+  const n = String(mlsName || '').trim();
+  if (!n) return 'unknown';
+  return FLEXMLS_BOARDS.test(n) ? 'flex' : 'other';
+}
+
+// Let the owner know (Activity tab + Telegram) once per agent per browser
+// that someone on a non-Flexmls MLS wants the connection.
+function notifyUnsupportedMls() {
+  if (!AGENT || !AGENT_SELF || AGENT.id !== AGENT_SELF.id) return;
+  const key = 'fb_mls_unsupported_' + AGENT.id;
+  try { if (localStorage.getItem(key)) return; localStorage.setItem(key, '1'); } catch (_e) { return; }
+  sb.rpc('log_activity', { p_kind: 'mls', p_agent: AGENT.id, p_detail: `Opened Connect MLS. Their MLS (${AGENT.mls_name}) isn't on Flexmls, so they can't connect yet.` })
+    .then(({ error }) => { if (error) console.error('log_activity', error); });
+}
+
 async function loadMlsStatus() {
   // Start from a blank form every time. When the owner switches between
   // agents, the previous agent's values would otherwise stay in these inputs
@@ -2280,7 +2307,30 @@ async function loadMlsStatus() {
   const connectBtn = document.getElementById('mlsConnectBtn');
   const disconnectBtn = document.getElementById('mlsDisconnectBtn');
   const ownerNote = document.getElementById('mlsOwnerNote');
-  connectBtn.textContent = isOidc ? 'Reconnect your Flexmls account' : 'Connect your Flexmls account';
+  // Wording depends on the MLS the agent named at sign-up. The connection
+  // only works for MLSs that run on Flexmls; anyone else gets a note instead
+  // of a Flexmls button they couldn't use (unless they're already connected).
+  const kind = mlsKind(AGENT.mls_name, !!data);
+  const boardLine = document.getElementById('mlsBoardLine');
+  boardLine.classList.toggle('hidden', !AGENT.mls_name);
+  boardLine.innerHTML = AGENT.mls_name ? `Your MLS: <strong>${Perch.esc(AGENT.mls_name)}</strong>` : '';
+  document.getElementById('mlsUnsupportedBox').classList.toggle('hidden', kind !== 'other');
+  document.getElementById('mlsOidcBox').classList.toggle('hidden', kind === 'other');
+  document.getElementById('mlsManualBox').classList.toggle('hidden', kind === 'other');
+  document.getElementById('mlsIntro').textContent = kind === 'unknown'
+    ? 'Connect your MLS to fill in listings and your profile automatically. This works with MLSs that use Flexmls, such as Washington County and Iron County: you\'ll sign in to Flexmls and approve FlyerBox, one click, nothing to copy or paste.'
+    : 'Connect your Flexmls account to fill in your listings and profile automatically. You\'ll sign in to Flexmls and approve FlyerBox, one click, nothing to copy or paste.';
+  if (kind === 'other') {
+    statusEl.className = 'mls-status disconnected';
+    statusEl.textContent = 'Automatic import isn\'t available for your MLS yet.';
+    document.getElementById('mlsUnsupportedText').innerHTML =
+      `FlyerBox can connect automatically to MLSs that use Flexmls. ${Perch.esc(AGENT.mls_name)} isn't one we can connect to yet, so for now add your listings with <strong>+ Add property</strong> on the Properties tab. We've been notified that you'd like it, and we'll let you know if it becomes available.`;
+    notifyUnsupportedMls();
+    return;
+  }
+  connectBtn.textContent = kind === 'unknown'
+    ? (isOidc ? 'Reconnect with Flexmls' : 'Connect with Flexmls')
+    : (isOidc ? 'Reconnect your Flexmls account' : 'Connect your Flexmls account');
   connectBtn.disabled = !ownAccount;
   disconnectBtn.classList.toggle('hidden', !isOidc);
   disconnectBtn.disabled = !ownAccount;
