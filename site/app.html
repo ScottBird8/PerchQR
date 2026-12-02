@@ -540,7 +540,7 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
     <div id="missingBanner" class="missing-banner hidden"></div>
 
     <div class="field full" id="mlsLookupSection">
-      <label>Pull in from MLS (optional)</label>
+      <label id="mlsLookupLabel">Pull in from MLS (optional)</label>
       <div style="display:flex;gap:8px;">
         <input id="f_mls_lookup" placeholder="MLS #" style="flex:1;">
         <button type="button" class="btn-sm primary" id="mlsLookupBtn" style="white-space:nowrap;">Fetch listing</button>
@@ -2088,7 +2088,17 @@ function openPropertyForm(id) {
   resetPropertyForm();
   editingId = id || null;
   document.getElementById('propertyFormTitle').textContent = id ? 'Edit property' : 'Add property';
-  document.getElementById('mlsLookupSection').classList.toggle('hidden', !!id);
+  // Editing a listing that has an MLS number: the same box re-pulls just the
+  // photos (and a missing 3D tour) without touching anything the agent edited.
+  const editP = id ? PROPERTIES.find(x => x.id === id) : null;
+  mlsLookupPhotosOnly = !!(editP && editP.mls);
+  document.getElementById('mlsLookupSection').classList.toggle('hidden', !!id && !mlsLookupPhotosOnly);
+  document.getElementById('mlsLookupLabel').textContent = mlsLookupPhotosOnly ? 'Refresh photos from MLS' : 'Pull in from MLS (optional)';
+  document.getElementById('mlsLookupBtn').textContent = mlsLookupPhotosOnly ? 'Get photos' : 'Fetch listing';
+  document.getElementById('f_mls_lookup').value = mlsLookupPhotosOnly ? editP.mls : '';
+  document.getElementById('mlsLookupStatus').textContent = mlsLookupPhotosOnly
+    ? 'Replaces this listing\'s photos with the current ones from the MLS. Nothing else on the listing changes. Click Save property afterward.'
+    : MLS_LOOKUP_HINT;
   if (id) {
     const p = PROPERTIES.find(x => x.id === id);
     document.getElementById('f_addr').value = p.addr || '';
@@ -2135,6 +2145,8 @@ document.getElementById('propertySaveBtnTop').addEventListener('click', () => do
   new MutationObserver(mirror).observe(bottom, { attributes: true, childList: true, characterData: true, subtree: true });
 })();
 
+const MLS_LOOKUP_HINT = document.getElementById('mlsLookupStatus').textContent;
+let mlsLookupPhotosOnly = false;
 document.getElementById('mlsLookupBtn').addEventListener('click', async () => {
   const mlsNumber = document.getElementById('f_mls_lookup').value.trim();
   const statusEl = document.getElementById('mlsLookupStatus');
@@ -2159,6 +2171,19 @@ document.getElementById('mlsLookupBtn').addEventListener('click', async () => {
     }
     if (data && data.error) throw new Error(data.error);
     const p = data.data;
+    if (mlsLookupPhotosOnly) {
+      if (!p.hero_photo_url && !(p.gallery_photo_urls || []).length) {
+        statusEl.textContent = 'The MLS didn\'t return any photos for this listing.' + (p.notes && p.notes.length ? ' ' + p.notes.join(' ') : '');
+        return;
+      }
+      heroExistingUrl = p.hero_photo_url || null;
+      galleryFiles = (p.gallery_photo_urls || []).map(url => ({ url }));
+      renderHeroPreview(); renderGalleryPreview();
+      if (p.matterport_url && !document.getElementById('f_matterport_url').value) document.getElementById('f_matterport_url').value = p.matterport_url;
+      statusEl.textContent = 'Photos pulled in. Click Save property to keep them.' + (p.notes && p.notes.length ? ' Heads up: ' + p.notes.join(' ') : '');
+      toast('Photos pulled in from MLS. Click Save property.');
+      return;
+    }
     document.getElementById('f_addr').value = p.addr || '';
     document.getElementById('f_city').value = p.city || '';
     document.getElementById('f_price').value = p.price || '';
@@ -2193,7 +2218,7 @@ document.getElementById('mlsLookupBtn').addEventListener('click', async () => {
       : err.message.includes('MLS') ? err.message
       : `${generic} (Details: ${err.message})`;
   } finally {
-    btn.disabled = false; btn.textContent = 'Fetch listing';
+    btn.disabled = false; btn.textContent = mlsLookupPhotosOnly ? 'Get photos' : 'Fetch listing';
   }
 });
 
