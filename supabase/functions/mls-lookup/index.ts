@@ -308,7 +308,8 @@ Deno.serve(async (req) => {
       const name = str(acc.Name) || [str(acc.FirstName), str(acc.LastName)].filter(Boolean).join(' ') || str(lst.ListAgentFullName);
       const profile = {
         display_name: name,
-        brokerage_name: str(acc.Office || acc.Company || office.Name || lst.ListOfficeName),
+        // "Stratum Real Estate Group PLLC (Branch II)" -> drop the branch label.
+        brokerage_name: str(acc.Office || acc.Company || office.Name || lst.ListOfficeName).replace(/\s*\([^)]*\bbranch\b[^)]*\)\s*$/i, ''),
         phone,
         email,
         license_number: findLicense(acc) || findLicense(office) || str(lst.ListAgentStateLicense),
