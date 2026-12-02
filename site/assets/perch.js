@@ -14,6 +14,15 @@
 const Perch = (function () {
   const TYPE_LABEL = { residential: 'Residential', land: 'Land', business: 'Business Opportunity' };
 
+  // Rentals: properties.listing_kind = 'lease' (default 'sale'). A rental's
+  // price is monthly rent, and a rental marked Sold reads "Rented".
+  function isRental(p) { return !!p && p.listing_kind === 'lease'; }
+  function priceLabel(p) {
+    const price = String((p && p.price) || '');
+    return isRental(p) && price && !/\/|\bmo\b|month/i.test(price) ? price + '/mo' : price;
+  }
+  function statusLabel(p) { return isRental(p) && p.status === 'Sold' ? 'Rented' : ((p && p.status) || ''); }
+
   function esc(str) {
     if (str === null || str === undefined) return '';
     return String(str)
@@ -408,7 +417,7 @@ const Perch = (function () {
           <div class="ol-thumb"><img src="${esc(p.hero_photo_url || '')}" alt="${esc(p.full_addr)}"></div>
           <div class="ol-body">
             <div class="ol-addr">${esc(p.addr)}</div>
-            <div class="ol-price">${esc(p.price)}</div>
+            <div class="ol-price">${esc(priceLabel(p))}${isRental(p) ? ' &middot; For rent' : ''}</div>
           </div>
         </a>`).join('');
     if (!items) return '';
@@ -509,7 +518,7 @@ const Perch = (function () {
   }
 
   return {
-    esc, TYPE_LABEL, formatPhone, profileCompletion,
+    esc, TYPE_LABEL, formatPhone, profileCompletion, isRental, priceLabel, statusLabel,
     renderHeader, wireHeader, renderFooter, renderContact,
     initHomeVideo, initPropertyVideo, initMatterport, initGallery,
     renderFacts, renderRooms, renderOtherListings, renderTestimonialCard,

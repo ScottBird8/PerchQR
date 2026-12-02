@@ -132,6 +132,15 @@ function mapStatus(standardStatus: string | null, mlsStatus: string | null): str
   return 'Active';
 }
 
+// A rental listing: any of the MLS's type/class fields mentions a lease or
+// rental (Flexmls boards label these differently, e.g. "Residential Lease",
+// "Rental", "For Lease").
+function isLease(f: any): boolean {
+  const s = ['PropertyType', 'PropertySubType', 'PropertyClass', 'PropertyTypeLabel', 'PropertySubTypeLabel']
+    .map(k => (f?.[k] == null ? '' : String(f[k]))).join(' ').toLowerCase();
+  return /\blease\b|\blease[ds]?\b|rental|for rent/.test(s);
+}
+
 function mapType(propertyType: string | null, propertySubType: string | null): string {
   const s = ((propertyType || '') + ' ' + (propertySubType || '')).toLowerCase();
   if (s.includes('land') || s.includes('farm') || s.includes('lot')) return 'land';
@@ -527,6 +536,8 @@ Deno.serve(async (req) => {
         price: money(f.ListPrice ?? f.CurrentPrice),
         status: mapStatus(f.StandardStatus, f.MlsStatus),
         type: mapType(f.PropertyType, f.PropertySubType),
+        // "lease" for rentals (e.g. Property Type "Residential Lease"), else "sale".
+        listing_kind: isLease(f) ? 'lease' : 'sale',
         mls: f.ListingId || cleanMls,
         beds: f.BedsTotal != null ? String(f.BedsTotal) : '',
         baths: f.BathroomsTotalDecimal != null ? String(f.BathroomsTotalDecimal) : '',

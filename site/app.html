@@ -652,6 +652,9 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
       <div class="field"><label>Type *</label>
         <select id="f_type"><option value="residential">Residential</option><option value="land">Land</option><option value="business">Business Opportunity</option></select>
       </div>
+      <div class="field" id="f_listing_kind_wrap"><label>For sale or for rent</label>
+        <select id="f_listing_kind"><option value="sale">For Sale</option><option value="lease">For Rent</option></select>
+      </div>
 
       <div class="field"><label>MLS #</label><input id="f_mls"></div>
       <div class="field"><label>Elevation</label><input id="f_elev"></div>
@@ -1441,6 +1444,7 @@ document.getElementById('profileSaveBtn').addEventListener('click', async () => 
    ============================================================ */
 let PROPERTIES = [];
 
+let HAS_LISTING_KIND = null;
 async function loadProperties() {
   COMPLETION_EXTRA = null;
   document.getElementById('completionCard').innerHTML = '';
@@ -1448,6 +1452,13 @@ async function loadProperties() {
   const listEl = document.getElementById('propertyList');
   if (error) { listEl.innerHTML = '<div class="state-msg-inline">Could not load properties.</div>'; console.error(error); return; }
   PROPERTIES = data || [];
+  // Rentals need properties.listing_kind (supabase/rentals.sql); until it
+  // exists the For Sale / For Rent choice is hidden and never saved.
+  if (HAS_LISTING_KIND === null) {
+    const { error: lkErr } = await sb.from('properties').select('listing_kind').limit(1);
+    HAS_LISTING_KIND = !lkErr;
+  }
+  document.getElementById('f_listing_kind_wrap').classList.toggle('hidden', !HAS_LISTING_KIND);
   renderPropertyList();
   refreshCompletion();
   // Once per login: listings first, then empty profile fields. One after the
@@ -1540,6 +1551,7 @@ function mlsResyncPatch(p, fresh) {
   }
   if (fresh.matterport_url) patch.matterport_url = fresh.matterport_url;
   if (p.lat == null && fresh.lat != null) { patch.lat = fresh.lat; patch.lng = fresh.lng; }
+  if (HAS_LISTING_KIND && fresh.listing_kind === 'lease') patch.listing_kind = 'lease'; // never flips a rental back to sale
   return patch;
 }
 
@@ -1585,6 +1597,7 @@ function propertyRowFromMls(p) {
     hero_photo_url: p.hero_photo_url || null,
     gallery_photo_urls: p.gallery_photo_urls || [],
     video_url: null,
+    ...(HAS_LISTING_KIND ? { listing_kind: p.listing_kind === 'lease' ? 'lease' : 'sale' } : {}),
   };
 }
 
@@ -1814,7 +1827,7 @@ function renderPropertyList() {
       <div class="row-thumb">${p.hero_photo_url ? `<img src="${Perch.esc(p.hero_photo_url)}" alt="">` : ''}</div>
       <div class="row-main">
         <div class="row-addr">${Perch.esc(p.addr)}</div>
-        <div class="row-meta">${Perch.esc(p.price)} &middot; ${Perch.TYPE_LABEL[p.type] || p.type}${p.mls ? ' &middot; MLS #' + Perch.esc(p.mls) : ''}</div>
+        <div class="row-meta">${Perch.esc(Perch.priceLabel(p))} &middot; ${Perch.isRental(p) ? 'For rent &middot; ' : ''}${Perch.TYPE_LABEL[p.type] || p.type}${p.mls ? ' &middot; MLS #' + Perch.esc(p.mls) : ''}</div>
         <div class="row-chips">${chips.join('')}</div>
         ${!p.video_url && !sold ? `<button type="button" class="row-videolink" data-video-help="${p.id}">🎬 Not sure what to say? Get a script and tips</button>` : ''}
       </div>
@@ -1823,7 +1836,7 @@ function renderPropertyList() {
         <select class="qstatus" data-id="${p.id}">
           <option value="Active"${p.status === 'Active' ? ' selected' : ''}>Active</option>
           <option value="Pending"${p.status === 'Pending' ? ' selected' : ''}>Pending</option>
-          <option value="Sold"${p.status === 'Sold' ? ' selected' : ''}>Sold</option>
+          <option value="Sold"${p.status === 'Sold' ? ' selected' : ''}>${Perch.isRental(p) ? 'Rented' : 'Sold'}</option>
         </select>
         <button class="btn-sm" data-preview="${p.id}">View live site &#8599;</button>
         ${p.mls && AGENT_SELF && AGENT.id === AGENT_SELF.id ? `<button class="btn-sm" data-resync="${p.id}" title="Update this listing's details and photos from the MLS">Resync with MLS</button>` : ''}
@@ -1969,6 +1982,7 @@ function resetPropertyForm() {
   FIELD_IDS.forEach(id => { const el = document.getElementById('f_' + id); if (el) el.value = ''; });
   document.getElementById('f_status').value = 'Active';
   document.getElementById('f_type').value = 'residential';
+  document.getElementById('f_listing_kind').value = 'sale';
   document.getElementById('missingBanner').classList.add('hidden');
   document.getElementById('pdfImportStatus').textContent = "Best-effort — always review every field afterward. Can't extract the photo; add that separately.";
   document.getElementById('f_mls_lookup').value = '';
@@ -2183,7 +2197,8 @@ function openPropertyForm(id) {
   // Editing a listing that has an MLS number: the same box re-pulls just the
   // photos (and a missing 3D tour) without touching anything the agent edited.
   const editP = id ? PROPERTIES.find(x => x.id === id) : null;
-  mlsLookupPhotosOnly = !!(editP && editP.mls);
+  // Owner viewing another agent: hidden (it would use the owner's MLS connection).
+  mlsLookupPhotosOnly = !!(editP && editP.mls && AGENT_SELF && AGENT.id === AGENT_SELF.id);
   document.getElementById('mlsLookupSection').classList.toggle('hidden', !!id && !mlsLookupPhotosOnly);
   document.getElementById('mlsLookupLabel').textContent = mlsLookupPhotosOnly ? 'Refresh photos from MLS' : 'Pull in from MLS (optional)';
   document.getElementById('mlsLookupBtn').textContent = mlsLookupPhotosOnly ? 'Get photos' : 'Fetch listing';
@@ -2202,6 +2217,7 @@ function openPropertyForm(id) {
     document.getElementById('f_orig_price').value = p.orig_price || '';
     document.getElementById('f_status').value = p.status || 'Active';
     document.getElementById('f_type').value = p.type || 'residential';
+    document.getElementById('f_listing_kind').value = p.listing_kind === 'lease' ? 'lease' : 'sale';
     document.getElementById('f_mls').value = p.mls || '';
     document.getElementById('f_elev').value = p.elev || '';
     document.getElementById('f_beds').value = p.beds || '';
@@ -2281,6 +2297,7 @@ document.getElementById('mlsLookupBtn').addEventListener('click', async () => {
     document.getElementById('f_price').value = p.price || '';
     document.getElementById('f_status').value = p.status || 'Active';
     document.getElementById('f_type').value = p.type || 'residential';
+    document.getElementById('f_listing_kind').value = p.listing_kind === 'lease' ? 'lease' : 'sale';
     document.getElementById('f_mls').value = p.mls || '';
     document.getElementById('f_beds').value = p.beds || '';
     document.getElementById('f_baths').value = p.baths || '';
@@ -2385,6 +2402,7 @@ document.getElementById('propertySaveBtn').addEventListener('click', async () =>
       hero_photo_url: heroUrl,
       gallery_photo_urls: galleryUrls,
       video_url: videoUrl,
+      ...(HAS_LISTING_KIND ? { listing_kind: val('listing_kind') === 'lease' ? 'lease' : 'sale' } : {}),
     };
 
     const { error } = await sb.from('properties').upsert(row);

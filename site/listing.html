@@ -56,7 +56,7 @@
     return;
   }
 
-  document.title = `${p.full_addr} | ${p.price} | ${agent.brokerage_name || agent.display_name}`;
+  document.title = `${p.full_addr} | ${Perch.priceLabel(p)} | ${agent.brokerage_name || agent.display_name}`;
   Perch.applyBrand(agent);
 
   const qf = [];
@@ -67,7 +67,8 @@
   if (p.elev) qf.push(`<div class="qf"><div class="num">${esc(p.elev)}</div><div class="lbl">Elevation</div></div>`);
 
   const isSold = p.status === 'Sold';
-  const soldRibbon = isSold ? '<div class="sold-ribbon">Sold</div>' : '';
+  const isRental = Perch.isRental(p);
+  const soldRibbon = isSold ? `<div class="sold-ribbon">${isRental ? 'Rented' : 'Sold'}</div>` : '';
 
   let videoOverlay = '';
   if (p.video_url) {
@@ -148,11 +149,12 @@
     ${galleryStrip}
     <div class="pd-header">
       <div>
-        <div class="pd-price">${esc(p.price)}${p.orig_price && p.orig_price !== p.price ? `<span class="orig">orig. ${esc(p.orig_price)}</span>` : ''}</div>
+        <div class="pd-price">${esc(Perch.priceLabel(p))}${p.orig_price && p.orig_price !== p.price ? `<span class="orig">orig. ${esc(Perch.priceLabel({ ...p, price: p.orig_price }))}</span>` : ''}</div>
         <p class="pd-addr"><strong>${esc(p.addr)}</strong><br>${esc(p.city)}${p.subdivision ? ' &middot; ' + esc(p.subdivision) : ''}</p>
       </div>
       <div class="pd-tags">
-        <span class="tag status">${esc(p.status)}</span>
+        <span class="tag status">${esc(Perch.statusLabel(p))}</span>
+        ${isRental ? '<span class="tag">For Rent</span>' : ''}
         <span class="tag">${Perch.TYPE_LABEL[p.type] || p.type}</span>
         ${p.mls ? `<span class="tag">MLS #${esc(p.mls)}</span>` : ''}
       </div>

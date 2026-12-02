@@ -188,13 +188,19 @@
       ${tChunks.length > 1 ? `<div class="t-dots" id="testimonialsDots">${tChunks.map((_, i) => `<span class="${i === 0 ? 'active' : ''}"></span>`).join('')}</div>` : ''}
     </div>` : '';
 
-  const propButtons = (properties || []).map(p => `<a class="hero-prop-btn" href="/${agent.slug}/listing?id=${encodeURIComponent(p.id)}">
+  // Homes for sale go under "My Listings"; rentals get their own "Rentals"
+  // list below it (only shown when the agent has a rental).
+  const propButton = p => `<a class="hero-prop-btn" href="/${agent.slug}/listing?id=${encodeURIComponent(p.id)}">
       <div class="hero-prop-thumb"><img src="${Perch.esc(p.hero_photo_url || '')}" alt="${Perch.esc(p.full_addr)}"></div>
       <div class="hero-prop-text">
         <div class="hero-prop-addr">${Perch.esc(p.addr)}<span class="hero-prop-city">, ${Perch.esc((p.city || '').split(',')[0].trim())}</span></div>
-        <div class="hero-prop-meta">${Perch.esc(p.price)} &middot; ${Perch.TYPE_LABEL[p.type] || p.type}</div>
+        <div class="hero-prop-meta">${Perch.esc(Perch.priceLabel(p))} &middot; ${Perch.TYPE_LABEL[p.type] || p.type}</div>
       </div>
-    </a>`).join('');
+    </a>`;
+  const forSale = (properties || []).filter(p => !Perch.isRental(p));
+  const rentals = (properties || []).filter(p => Perch.isRental(p));
+  const propButtons = forSale.map(propButton).join('');
+  const rentalButtons = rentals.map(propButton).join('');
 
   const videoPanel = homeVideoUrl ? `<div class="hero-video-wrap" id="heroVideoWrap">
         <video id="welcomeVideo" playsinline preload="metadata">
@@ -216,8 +222,14 @@
           <h2>My Listings</h2>
         </div>
         <div class="hero-prop-list" id="listings">
-          ${propButtons || '<div class="state-msg" style="margin:20px 4px;">No active listings right now — check back soon.</div>'}
+          ${propButtons || `<div class="state-msg" style="margin:20px 4px;">${rentalButtons ? 'No homes for sale right now. See my rentals below.' : 'No active listings right now — check back soon.'}</div>`}
         </div>
+        ${rentalButtons ? `<div class="listings-panel-head" style="margin-top:18px;">
+          <h2>Rentals</h2>
+        </div>
+        <div class="hero-prop-list" id="rentals">
+          ${rentalButtons}
+        </div>` : ''}
       </div>
       ${videoPanel}
     </section>
