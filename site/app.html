@@ -2316,7 +2316,12 @@ async function loadMlsStatus() {
   boardLine.innerHTML = AGENT.mls_name ? `Your MLS: <strong>${Perch.esc(AGENT.mls_name)}</strong>` : '';
   document.getElementById('mlsUnsupportedBox').classList.toggle('hidden', kind !== 'other');
   document.getElementById('mlsOidcBox').classList.toggle('hidden', kind === 'other');
-  document.getElementById('mlsManualBox').classList.toggle('hidden', kind === 'other');
+  // The "Advanced: access token" section is for the owner only (any agent's
+  // account, when viewed by the owner); agents never see it.
+  const ownerViewing = !!(AGENT_SELF && AGENT_SELF.id === PERCHQR_OWNER_ID);
+  document.getElementById('mlsManualBox').classList.toggle('hidden', !ownerViewing);
+  document.getElementById('mlsManualBox').querySelector('summary').textContent =
+    ownerViewing ? 'Advanced (only you can see this): connect with an access token instead' : 'Advanced: connect with an access token instead';
   document.getElementById('mlsIntro').textContent = kind === 'unknown'
     ? 'Connect your MLS to fill in listings and your profile automatically. This works with MLSs that use Flexmls, such as Washington County and Iron County: you\'ll sign in to Flexmls and approve FlyerBox, one click, nothing to copy or paste.'
     : 'Connect your Flexmls account to fill in your listings and profile automatically. You\'ll sign in to Flexmls and approve FlyerBox, one click, nothing to copy or paste.';
