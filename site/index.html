@@ -191,7 +191,7 @@
   // Homes for sale go under "My Listings"; rentals get their own "Rentals"
   // list below it (only shown when the agent has a rental).
   const propButton = p => `<a class="hero-prop-btn" href="/${agent.slug}/listing?id=${encodeURIComponent(p.id)}">
-      <div class="hero-prop-thumb"><img src="${Perch.esc(p.hero_photo_url || '')}" alt="${Perch.esc(p.full_addr)}"></div>
+      <div class="hero-prop-thumb">${p.hero_photo_url ? `<img src="${Perch.esc(p.hero_photo_url)}" alt="${Perch.esc(p.full_addr)}">` : ''}</div>
       <div class="hero-prop-text">
         <div class="hero-prop-addr">${Perch.esc(p.addr)}<span class="hero-prop-city">, ${Perch.esc((p.city || '').split(',')[0].trim())}</span></div>
         <div class="hero-prop-meta">${Perch.esc(Perch.priceLabel(p))} &middot; ${Perch.TYPE_LABEL[p.type] || p.type}</div>

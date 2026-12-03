@@ -414,7 +414,7 @@ const Perch = (function () {
     const items = properties
       .filter(p => p.id !== excludeId && p.status !== 'Sold')
       .map(p => `<a class="ol-card" href="/${agent.slug}/listing?id=${encodeURIComponent(p.id)}">
-          <div class="ol-thumb"><img src="${esc(p.hero_photo_url || '')}" alt="${esc(p.full_addr)}"></div>
+          <div class="ol-thumb">${p.hero_photo_url ? `<img src="${esc(p.hero_photo_url)}" alt="${esc(p.full_addr)}">` : ''}</div>
           <div class="ol-body">
             <div class="ol-addr">${esc(p.addr)}</div>
             <div class="ol-price">${esc(priceLabel(p))}${isRental(p) ? ' &middot; For rent' : ''}</div>

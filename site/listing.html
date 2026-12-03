@@ -145,7 +145,7 @@
 <div class="layout">
   <main class="content">
     <div class="breadcrumb"><a href="/${esc(agent.slug)}">All listings</a> / ${esc(p.addr)}</div>
-    <div class="pd-hero">${soldRibbon}<img id="pdHeroImg" src="${esc(p.hero_photo_url || '')}" alt="${esc(p.full_addr)}">${videoOverlay}${galleryNav}</div>
+    <div class="pd-hero">${soldRibbon}<img id="pdHeroImg" src="${esc(p.hero_photo_url || '')}" alt="${esc(p.full_addr)}"${allPhotos.length ? '' : ' style="visibility:hidden"'}>${videoOverlay}${galleryNav}</div>
     ${galleryStrip}
     <div class="pd-header">
       <div>

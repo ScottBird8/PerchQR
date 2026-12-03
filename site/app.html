@@ -114,6 +114,15 @@ body{background:var(--bg);}
 .completion-item button{margin-left:auto;}
 .completion-next{grid-column:1/-1;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:6px;padding:10px 12px;background:#fbf1dc;border-radius:8px;color:#6b4a0c;}
 .completion-card.complete{display:flex;align-items:center;gap:10px;padding:12px 16px;background:#e6f2e8;border-color:#b9d9bf;color:#1f5c2c;font-size:14px;}
+/* Phones: keep the box short (title, bar, Next); the 7-item list opens with
+   "Show checklist". Computers always show the full list. */
+.completion-toggle{display:none;background:none;border:0;padding:0;font:inherit;font-size:13px;font-weight:600;color:var(--charcoal);text-decoration:underline;cursor:pointer;margin:-6px 0 10px;}
+@media (max-width:640px){
+  .completion-toggle{display:inline-block;}
+  .completion-sub{display:none;}
+  .completion-card:not(.show-list) .completion-item{display:none;}
+  .completion-next{margin-top:0;}
+}
 .row-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
 select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-radius:8px;border:1px solid var(--line-bright);background:#fff;}
 .state-msg-inline{color:var(--charcoal-soft);font-family:var(--mono);font-size:13px;padding:20px 4px;}
@@ -1912,6 +1921,7 @@ function goToTab(tab) {
   if (btn) btn.click();
 }
 
+let completionListOpen = false; // phones: checklist stays open across re-renders once opened
 function renderCompletionCard() {
   const el = document.getElementById('completionCard');
   if (!el || !COMPLETION_EXTRA) return;
@@ -1922,7 +1932,7 @@ function renderCompletionCard() {
   }
   const hasTracked = PROPERTIES.some(p => p.status !== 'Sold');
   const next = (hasTracked && c.items.find(i => !i.done && i.key === 'listingvideos')) || c.items.find(i => !i.done);
-  el.innerHTML = `<div class="completion-card">
+  el.innerHTML = `<div class="completion-card${completionListOpen ? ' show-list' : ''}">
       <div class="completion-head">
         <div>
           <div class="completion-title">Your page is ${c.percent}% complete</div>
@@ -1931,6 +1941,7 @@ function renderCompletionCard() {
         <div class="completion-count">${c.done} of ${c.total}</div>
       </div>
       <div class="completion-bar"><span style="width:${c.percent}%"></span></div>
+      <button type="button" class="completion-toggle" id="completionToggle">${completionListOpen ? 'Hide checklist' : 'Show checklist'}</button>
       <div class="completion-items">
         ${c.items.map(i => `<div class="completion-item ${i.done ? 'done' : 'open'}"><span class="mark">${i.done ? '&#10003;' : ''}</span>${Perch.esc(i.label)}${!i.done && i.detail ? ` <span style="color:var(--charcoal-soft);">(${Perch.esc(i.detail)})</span>` : ''}</div>`).join('')}
         <div class="completion-next">
@@ -1939,6 +1950,12 @@ function renderCompletionCard() {
         </div>
       </div>
     </div>`;
+  document.getElementById('completionToggle').addEventListener('click', (e) => {
+    const card = e.target.closest('.completion-card');
+    const open = card.classList.toggle('show-list');
+    completionListOpen = open;
+    e.target.textContent = open ? 'Hide checklist' : 'Show checklist';
+  });
   document.getElementById('completionNextBtn').addEventListener('click', () => {
     if (next.key === 'listingvideos') {
       const target = PROPERTIES.find(p => !p.video_url && p.status !== 'Sold');
