@@ -46,8 +46,8 @@
   // unique — keeps a wrong-agent-slug-for-this-id URL from ever rendering
   // someone else's listing under the wrong agent's branding.
   const [{ data: p, error }, { data: others }] = await Promise.all([
-    sb.from('properties').select('*').eq('id', id).eq('agent_id', agent.id).maybeSingle(),
-    sb.from('properties').select('*').eq('agent_id', agent.id).neq('status', 'Sold').order('created_at', { ascending: true }),
+    Perch.publicListing(agent.id, id),
+    Perch.publicListings(agent.id),
   ]);
 
   if (error || !p) {
@@ -150,7 +150,7 @@
     <div class="pd-header">
       <div>
         <div class="pd-price">${esc(Perch.priceLabel(p))}${p.orig_price && p.orig_price !== p.price ? `<span class="orig">orig. ${esc(Perch.priceLabel({ ...p, price: p.orig_price }))}</span>` : ''}</div>
-        <p class="pd-addr"><strong>${esc(p.addr)}</strong><br>${esc(p.city)}${p.subdivision ? ' &middot; ' + esc(p.subdivision) : ''}</p>
+        <p class="pd-addr"><strong>${esc(p.addr)}</strong><br>${esc(p.city)}${p.subdivision && !Perch.isMasked(p.subdivision) ? ' &middot; ' + esc(p.subdivision) : ''}</p>
       </div>
       <div class="pd-tags">
         <span class="tag status">${esc(Perch.statusLabel(p))}</span>

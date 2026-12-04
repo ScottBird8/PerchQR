@@ -397,8 +397,36 @@ const Perch = (function () {
     }
   }
 
+  // The MLS sends fields it doesn't allow on public sites as "********";
+  // those are left off the page entirely.
+  function isMasked(v) { return /^\s*\*{3,}\s*$/.test(String(v == null ? '' : v)); }
+
   function renderFacts(facts) {
-    return (facts || []).map(([k, v]) => `<div class="fact"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('\n');
+    return (facts || []).filter(([, v]) => !isMasked(v))
+      .map(([k, v]) => `<div class="fact"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('\n');
+  }
+
+  // ---- Public listing reads (anti-scraping) ----------------------------
+  // Visitors can't read the listings table directly (that would let anyone
+  // download every agent's listings in one request). Public pages go through
+  // three narrow database functions instead: one agent's current listings,
+  // one listing, or one agent's listing locations (for QR codes). See
+  // supabase/lock-public-listings.sql. Until that SQL has been run, each
+  // falls back to the old direct read so nothing breaks in between.
+  async function publicListings(agentId) {
+    const r = await sb.rpc('public_listings_for_agent', { p_agent: agentId });
+    if (!r.error) return { data: r.data || [], error: null };
+    return sb.from('properties').select('*').eq('agent_id', agentId).neq('status', 'Sold').order('created_at', { ascending: true });
+  }
+  async function publicListing(agentId, id) {
+    const r = await sb.rpc('public_listing', { p_agent: agentId, p_id: id });
+    if (!r.error) return { data: (r.data && r.data[0]) || null, error: null };
+    return sb.from('properties').select('*').eq('id', id).eq('agent_id', agentId).maybeSingle();
+  }
+  async function publicListingPoints(agentId) {
+    const r = await sb.rpc('public_listing_points', { p_agent: agentId });
+    if (!r.error) return { data: r.data || [], error: null };
+    return sb.from('properties').select('id, lat, lng').eq('agent_id', agentId).not('lat', 'is', null).not('lng', 'is', null);
   }
 
   function renderRooms(rooms) {
@@ -518,7 +546,8 @@ const Perch = (function () {
   }
 
   return {
-    esc, TYPE_LABEL, formatPhone, profileCompletion, isRental, priceLabel, statusLabel,
+    esc, TYPE_LABEL, formatPhone, profileCompletion, isRental, priceLabel, statusLabel, isMasked,
+    publicListings, publicListing, publicListingPoints,
     renderHeader, wireHeader, renderFooter, renderContact,
     initHomeVideo, initPropertyVideo, initMatterport, initGallery,
     renderFacts, renderRooms, renderOtherListings, renderTestimonialCard,

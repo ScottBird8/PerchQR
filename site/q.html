@@ -100,8 +100,7 @@
     let matched = false;
     if (coords && agent) {
       try {
-        const { data: props } = await sb.from('properties').select('id, lat, lng')
-          .eq('agent_id', qr.agent_id).not('lat', 'is', null).not('lng', 'is', null);
+        const { data: props } = await Perch.publicListingPoints(qr.agent_id);
         let nearest = null, nearestDist = Infinity;
         (props || []).forEach(p => {
           const d = distanceMeters(coords.lat, coords.lng, Number(p.lat), Number(p.lng));
