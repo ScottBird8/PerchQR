@@ -504,9 +504,19 @@ Info</textarea>
               <button type="button" class="btn-sm primary" id="sd_pdf">Download PDF</button>
               <button type="button" class="btn-sm" id="sd_png">Download PNG (300 dpi)</button>
             </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+              <button type="button" class="btn-sm primary" id="sd_save">Save sign</button>
+              <button type="button" class="btn-sm hidden" id="sd_saveNew">Save as new sign</button>
+              <button type="button" class="btn-sm hidden" id="sd_newDesign">Start a new sign</button>
+            </div>
+            <div class="field-hint" id="sd_editing"></div>
             <div class="field-hint" id="sd_status"></div>
           </div>
           <div class="sign-preview"><canvas id="sd_preview" width="720" height="540"></canvas></div>
+        </div>
+        <div id="savedSignsWrap" class="hidden" style="margin-top:22px;">
+          <h3 style="font-size:14px;margin:0 0 8px;">Saved signs</h3>
+          <div id="savedSignList"></div>
         </div>
       </div>
 
@@ -3167,6 +3177,7 @@ async function loadQrCodes() {
   if (error) { console.error(error); return; }
   QR_CODES = data || [];
   renderQrList();
+  loadSavedSigns();
 }
 
 function renderQrList() {
@@ -3737,8 +3748,8 @@ function pdfFromJpeg(jpeg, pxW, pxH, ptW, ptH) {
   return new Blob(parts, { type: 'application/pdf' });
 }
 
-async function downloadSign(kind) {
-  const o = signOptions();
+async function downloadSign(kind, given) {
+  const o = given || signOptions();
   if (!o.qr) { toast('Pick a QR code first'); return; }
   const status = document.getElementById('sd_status');
   const btns = ['sd_pdf', 'sd_png'].map(id => document.getElementById(id));
@@ -3774,6 +3785,139 @@ async function downloadSign(kind) {
 document.getElementById('sd_pageColor').addEventListener('click', () => { document.getElementById('sd_color').value = signPageColor(); renderSignPreview(); });
 document.getElementById('sd_pdf').addEventListener('click', () => downloadSign('pdf'));
 document.getElementById('sd_png').addEventListener('click', () => downloadSign('png'));
+
+/* ---- Saved signs (yard_signs table, supabase/yard-signs.sql) ----------
+   "Save sign" stores the design (QR code, colors, text, logo on/off), not a
+   file; print files are drawn fresh whenever a saved sign is downloaded.
+   Opening a saved sign loads it into the designer; "Save sign" then updates
+   it and "Save as new sign" makes a copy. */
+let SAVED_SIGNS = [];
+let editingSignId = null;
+
+let savedSignsAgent = null;
+async function loadSavedSigns() {
+  if (savedSignsAgent !== AGENT.id) { savedSignsAgent = AGENT.id; setEditingSign(null); } // owner switched agents
+  const { data, error } = await sb.from('yard_signs').select('*').eq('agent_id', AGENT.id).order('created_at', { ascending: false });
+  const usable = !error;
+  ['sd_save'].forEach(id => document.getElementById(id).classList.toggle('hidden', !usable));
+  if (error) { console.warn('yard_signs not set up yet', error); SAVED_SIGNS = []; renderSavedSigns(); return; }
+  SAVED_SIGNS = data || [];
+  if (editingSignId && !SAVED_SIGNS.some(s => s.id === editingSignId)) setEditingSign(null);
+  renderSavedSigns();
+}
+
+function savedSignOptions(s) {
+  const lines = String(s.lines || '').split('\n').map(x => x.trim()).filter(Boolean);
+  return {
+    qr: QR_CODES.find(q => q.id === s.qr_code_id && q.image_url) || null,
+    bg: s.bg_color, fg: s.text_color,
+    lines: lines.length ? lines : ['Scan', 'for', 'Info'],
+    showLogo: s.show_logo && !!(AGENT && AGENT.logo_url),
+  };
+}
+
+function setEditingSign(s) {
+  editingSignId = s ? s.id : null;
+  document.getElementById('sd_save').textContent = s ? 'Save changes' : 'Save sign';
+  document.getElementById('sd_saveNew').classList.toggle('hidden', !s);
+  document.getElementById('sd_newDesign').classList.toggle('hidden', !s);
+  document.getElementById('sd_editing').innerHTML = s ? `Editing saved sign: <strong>${Perch.esc(s.label)}</strong>` : '';
+}
+
+function renderSavedSigns() {
+  const wrap = document.getElementById('savedSignsWrap');
+  const list = document.getElementById('savedSignList');
+  wrap.classList.toggle('hidden', !SAVED_SIGNS.length);
+  list.innerHTML = SAVED_SIGNS.map(s => {
+    const o = savedSignOptions(s);
+    return `<div class="list-row" data-id="${s.id}">
+      <div class="row-thumb" style="width:80px;"><canvas data-sign-thumb="${s.id}" width="160" height="120" style="width:80px;height:60px;border-radius:4px;display:block;"></canvas></div>
+      <div class="row-main">
+        <div class="row-addr">${Perch.esc(s.label)}</div>
+        <div class="row-meta">${o.qr ? 'QR code: ' + Perch.esc(o.qr.label) : 'Its QR code was deleted. Open it and pick another.'}</div>
+      </div>
+      <div class="row-actions">
+        <button class="btn-sm" data-open-sign="${s.id}">Open</button>
+        ${o.qr ? `<button class="btn-sm" data-sign-dl="${s.id}" data-kind="pdf">PDF</button>
+        <button class="btn-sm" data-sign-dl="${s.id}" data-kind="png">PNG</button>` : ''}
+        <button class="btn-sm danger" data-delete-sign="${s.id}">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+  SAVED_SIGNS.forEach(s => {
+    const cv = list.querySelector(`[data-sign-thumb="${s.id}"]`);
+    if (cv) drawSign(cv.getContext('2d'), cv.width, cv.height, savedSignOptions(s));
+  });
+  list.querySelectorAll('[data-open-sign]').forEach(b => b.addEventListener('click', () => openSavedSign(b.dataset.openSign)));
+  list.querySelectorAll('[data-sign-dl]').forEach(b => b.addEventListener('click', () => {
+    const s = SAVED_SIGNS.find(x => x.id === b.dataset.signDl);
+    if (s) downloadSign(b.dataset.kind, savedSignOptions(s));
+  }));
+  list.querySelectorAll('[data-delete-sign]').forEach(b => b.addEventListener('click', () => deleteSavedSign(b.dataset.deleteSign)));
+}
+
+function openSavedSign(id) {
+  const s = SAVED_SIGNS.find(x => x.id === id);
+  if (!s) return;
+  const sel = document.getElementById('sd_qr');
+  if ([...sel.options].some(op => op.value === s.qr_code_id)) sel.value = s.qr_code_id;
+  document.getElementById('sd_color').value = s.bg_color;
+  document.getElementById('sd_textColor').value = s.text_color;
+  document.getElementById('sd_text').value = s.lines;
+  document.getElementById('sd_logo').checked = !!s.show_logo;
+  setEditingSign(s);
+  renderSignPreview();
+  document.getElementById('signDesigner').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function saveSign(asNew) {
+  const o = signOptions();
+  if (!o.qr) { toast('Pick a QR code first'); return; }
+  const row = {
+    agent_id: AGENT.id,
+    qr_code_id: o.qr.id,
+    bg_color: o.bg,
+    text_color: o.fg,
+    lines: o.lines.join('\n'),
+    show_logo: document.getElementById('sd_logo').checked,
+    updated_at: new Date().toISOString(),
+  };
+  const current = SAVED_SIGNS.find(s => s.id === editingSignId);
+  let result;
+  if (current && !asNew) {
+    result = await sb.from('yard_signs').update(row).eq('id', current.id).select().maybeSingle();
+  } else {
+    const label = prompt('Name this sign', current ? current.label + ' (copy)' : `${o.qr.label} sign`);
+    if (label === null) return;
+    row.label = label.trim() || `${o.qr.label} sign`;
+    result = await sb.from('yard_signs').insert(row).select().maybeSingle();
+  }
+  if (result.error) { toast('Save failed — try again.'); console.error(result.error); return; }
+  toast(current && !asNew ? 'Sign saved' : 'Sign saved to your list');
+  await loadSavedSigns();
+  if (result.data) setEditingSign(result.data);
+}
+
+async function deleteSavedSign(id) {
+  const s = SAVED_SIGNS.find(x => x.id === id);
+  if (!s || !confirm(`Delete the saved sign "${s.label}"?`)) return;
+  const { error } = await sb.from('yard_signs').delete().eq('id', id);
+  if (error) { toast('Delete failed'); console.error(error); return; }
+  if (editingSignId === id) setEditingSign(null);
+  toast('Sign deleted');
+  await loadSavedSigns();
+}
+
+document.getElementById('sd_save').addEventListener('click', () => saveSign(false));
+document.getElementById('sd_saveNew').addEventListener('click', () => saveSign(true));
+document.getElementById('sd_newDesign').addEventListener('click', () => {
+  setEditingSign(null);
+  document.getElementById('sd_color').value = signPageColor();
+  document.getElementById('sd_textColor').value = '#ffffff';
+  document.getElementById('sd_text').value = 'Scan\nfor\nInfo';
+  document.getElementById('sd_logo').checked = !!(AGENT && AGENT.logo_url);
+  renderSignPreview();
+});
 
 // Saved codes: fetch the file and hand it to the browser as a real download
 // (a plain <a download> is ignored for files on another domain). `kind` is
