@@ -114,6 +114,12 @@ body{background:var(--bg);}
 .completion-item button{margin-left:auto;}
 .completion-next{grid-column:1/-1;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:6px;padding:10px 12px;background:#fbf1dc;border-radius:8px;color:#6b4a0c;}
 .completion-card.complete{display:flex;align-items:center;gap:10px;padding:12px 16px;background:#e6f2e8;border-color:#b9d9bf;color:#1f5c2c;font-size:14px;}
+/* Yard sign designer (QR Codes tab) */
+.sign-designer{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:24px;align-items:start;}
+.sign-controls .field{margin-bottom:12px;}
+.sign-controls select,.sign-controls textarea{width:100%;}
+.sign-preview canvas{width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,.08);}
+@media (max-width:760px){.sign-designer{grid-template-columns:1fr;}.sign-preview{order:-1;}}
 /* Phones: keep the box short (title, bar, Next); the 7-item list opens with
    "Show checklist". Computers always show the full list. */
 .completion-toggle{display:none;background:none;border:0;padding:0;font:inherit;font-size:13px;font-weight:600;color:var(--charcoal);text-decoration:underline;cursor:pointer;margin:-6px 0 10px;}
@@ -470,6 +476,39 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
         <button class="btn-sm primary" id="qrNewBtn">+ New QR code</button>
       </div>
       <div id="qrList"><div class="state-msg-inline">Loading&hellip;</div></div>
+
+      <!-- Yard sign designer: a print-ready 24x18 in sign from one of the agent's QR codes -->
+      <div class="overlay-card" id="signDesigner" style="max-width:none;padding:24px;margin:24px 0 0;">
+        <h2 style="font-size:16px;">Yard sign</h2>
+        <p class="field-hint" style="margin:2px 0 16px;">Make a print-ready 24 &times; 18 in sign with one of your QR codes. Send the PDF to any sign shop.</p>
+        <div class="sign-designer">
+          <div class="sign-controls">
+            <div class="field"><label>QR code</label><select id="sd_qr"></select></div>
+            <div class="field"><label>Background color</label>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input type="color" id="sd_color" style="width:56px;height:40px;padding:2px;cursor:pointer;" aria-label="Background color">
+                <button type="button" class="btn-sm" id="sd_pageColor">Use my page color</button>
+              </div>
+            </div>
+            <div class="field"><label>Text color</label>
+              <select id="sd_textColor"><option value="#ffffff">White</option><option value="#1a1a1a">Black</option></select>
+              <div class="field-hint hidden" id="sd_contrast" style="color:var(--maroon);">This text may be hard to read from the street on this color. Try a darker background or the other text color.</div>
+            </div>
+            <div class="field"><label>Text (one line per row)</label>
+              <textarea id="sd_text" rows="3" maxlength="40">Scan
+for
+Info</textarea>
+            </div>
+            <div class="field"><label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-family:var(--body);font-size:13px;color:var(--charcoal);"><input type="checkbox" id="sd_logo" checked style="width:auto;"> Show my logo</label></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <button type="button" class="btn-sm primary" id="sd_pdf">Download PDF</button>
+              <button type="button" class="btn-sm" id="sd_png">Download PNG (300 dpi)</button>
+            </div>
+            <div class="field-hint" id="sd_status"></div>
+          </div>
+          <div class="sign-preview"><canvas id="sd_preview" width="720" height="540"></canvas></div>
+        </div>
+      </div>
 
       <h2 style="font-size:16px;margin:28px 0 10px;">Recent scans</h2>
       <p class="field-hint" style="margin-bottom:12px;">Every time someone scans one of your QR codes, it's logged here.</p>
@@ -3132,6 +3171,7 @@ async function loadQrCodes() {
 
 function renderQrList() {
   const listEl = document.getElementById('qrList');
+  refreshSignDesigner();
   if (!QR_CODES.length) { listEl.innerHTML = '<div class="state-msg-inline">No saved QR codes yet.</div>'; return; }
   listEl.innerHTML = QR_CODES.map(q => `<div class="list-row" data-id="${q.id}">
       <div class="row-thumb">${q.image_url ? `<img src="${Perch.esc(q.image_url)}">` : ''}</div>
@@ -3524,6 +3564,216 @@ document.getElementById('qrSaveBtn').addEventListener('click', async () => {
     saveBtn.disabled = false; saveBtn.textContent = 'Save & download';
   }
 });
+
+/* ============================================================
+   Yard sign designer (QR Codes tab). Draws a 24 x 18 in landscape sign:
+   the chosen QR code on the left, big text on the right, the agent's logo in
+   a white box bottom-right. Same layout as the Kolob Sign proofs. Everything
+   is drawn on a canvas in the browser; downloads are a 300 dpi PNG (tagged
+   300 dpi) and a one-page 24 x 18 in PDF built here, no library needed.
+   Layout numbers are in "design units" on a 2400 x 1800 grid (100 per inch).
+   ============================================================ */
+const SIGN = { w: 2400, h: 1800, inW: 24, inH: 18 };
+const signImgCache = {};   // url -> Promise<Image|null>
+let signDesignerReady = false;
+
+// Load an image from another domain without "tainting" the canvas (fetch it
+// as a blob first; Supabase Storage allows cross-origin fetches).
+function signLoadImage(url) {
+  if (!url) return Promise.resolve(null);
+  if (!signImgCache[url]) {
+    signImgCache[url] = fetch(url).then(r => r.ok ? r.blob() : null).then(b => new Promise(resolve => {
+      if (!b) return resolve(null);
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = URL.createObjectURL(b);
+    })).catch(() => null);
+  }
+  return signImgCache[url];
+}
+
+function signContrast(hexA, hexB) {
+  const lum = hex => {
+    const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map(v => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const [a, b] = [lum(hexA), lum(hexB)].sort((x, y) => y - x);
+  return (a + 0.05) / (b + 0.05);
+}
+
+function signPageColor() {
+  const pal = Perch.brandPalette(AGENT && AGENT.brand_color);
+  return pal ? pal.primary : '#7a1b10';
+}
+
+function signOptions() {
+  const lines = document.getElementById('sd_text').value.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 4);
+  return {
+    qr: QR_CODES.find(q => q.id === document.getElementById('sd_qr').value) || null,
+    bg: document.getElementById('sd_color').value,
+    fg: document.getElementById('sd_textColor').value,
+    lines: lines.length ? lines : ['Scan', 'for', 'Info'],
+    showLogo: document.getElementById('sd_logo').checked && !!(AGENT && AGENT.logo_url),
+  };
+}
+
+// Draw the sign onto ctx, whose canvas is W x H pixels (any scale of 2400 x 1800).
+async function drawSign(ctx, W, H, o) {
+  const s = W / SIGN.w;
+  const [qrImg, logoImg] = await Promise.all([signLoadImage(o.qr && o.qr.image_url), o.showLogo ? signLoadImage(AGENT.logo_url) : null]);
+  ctx.fillStyle = o.bg; ctx.fillRect(0, 0, W, H);
+  // QR code in a white square on the left.
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(90 * s, 90 * s, 1620 * s, 1620 * s);
+  if (qrImg) {
+    // Keep square edges crisp when enlarging; smooth when shrinking (preview).
+    ctx.imageSmoothingEnabled = 1620 * s < qrImg.width;
+    ctx.drawImage(qrImg, 90 * s, 90 * s, 1620 * s, 1620 * s);
+    ctx.imageSmoothingEnabled = true;
+  }
+  // Logo in a white box, bottom right.
+  let textBottom = H - 90 * s;
+  if (logoImg) {
+    const bw = 540 * s, bh = 430 * s, bx = W - 90 * s - bw, by = H - 90 * s - bh;
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(bx, by, bw, bh);
+    const k = Math.min((bw * 0.86) / logoImg.width, (bh * 0.86) / logoImg.height);
+    const lw = logoImg.width * k, lh = logoImg.height * k;
+    ctx.drawImage(logoImg, bx + (bw - lw) / 2, by + (bh - lh) / 2, lw, lh);
+    textBottom = by - 40 * s;
+  }
+  // Text: as big as fits the right-hand column, centered in the space above the logo.
+  const colX = 1760 * s, colW = W - 60 * s - colX, top = 90 * s;
+  const font = size => `900 ${size}px "Arial Black", "Segoe UI", Arial, sans-serif`;
+  ctx.font = font(100);
+  const widest = Math.max(...o.lines.map(l => ctx.measureText(l).width));
+  let size = Math.min(230 * s, (colW * 0.94) / widest * 100, ((textBottom - top) * 0.9) / (o.lines.length * 1.08));
+  ctx.font = font(size);
+  ctx.fillStyle = o.fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const lineH = size * 1.08, blockH = lineH * o.lines.length;
+  const y0 = top + (textBottom - top - blockH) / 2 + lineH / 2;
+  o.lines.forEach((l, i) => ctx.fillText(l, colX + colW / 2, y0 + i * lineH));
+}
+
+async function renderSignPreview() {
+  const o = signOptions();
+  document.getElementById('sd_contrast').classList.toggle('hidden', signContrast(o.bg, o.fg) >= 3);
+  const cv = document.getElementById('sd_preview');
+  await drawSign(cv.getContext('2d'), cv.width, cv.height, o);
+}
+
+function refreshSignDesigner() {
+  const box = document.getElementById('signDesigner');
+  const usable = QR_CODES.filter(q => q.image_url);
+  box.classList.toggle('hidden', !usable.length);
+  if (!usable.length) return;
+  const sel = document.getElementById('sd_qr');
+  const keep = sel.value;
+  sel.innerHTML = usable.map(q => `<option value="${q.id}">${Perch.esc(q.label)}</option>`).join('');
+  // Prefer a code labeled like a yard sign, else the newest.
+  sel.value = usable.some(q => q.id === keep) ? keep : (usable.find(q => /yard|sign/i.test(q.label)) || usable[0]).id;
+  if (!signDesignerReady || document.getElementById('sd_color').dataset.agent !== AGENT.id) {
+    document.getElementById('sd_color').value = signPageColor();
+    document.getElementById('sd_color').dataset.agent = AGENT.id;
+  }
+  document.getElementById('sd_logo').disabled = !AGENT.logo_url;
+  document.getElementById('sd_logo').closest('label').title = AGENT.logo_url ? '' : 'Add a logo on the Profile tab first';
+  signDesignerReady = true;
+  renderSignPreview();
+}
+
+// Full-size canvas: 300 dpi (7200 x 5400). Some phones can't make a canvas
+// that big, so fall back to 200 / 150 dpi when the big one doesn't work.
+function signBigCanvas() {
+  for (const dpi of [300, 200, 150]) {
+    const cv = document.createElement('canvas');
+    cv.width = SIGN.inW * dpi; cv.height = SIGN.inH * dpi;
+    const ctx = cv.getContext('2d');
+    if (!ctx) continue;
+    ctx.fillStyle = '#123456'; ctx.fillRect(cv.width - 1, cv.height - 1, 1, 1);
+    const px = ctx.getImageData(cv.width - 1, cv.height - 1, 1, 1).data;
+    if (px[0] === 0x12 && px[2] === 0x56) return { cv, ctx, dpi };
+  }
+  return null;
+}
+
+// PNG with a pHYs chunk so print shops see the right size (dots per meter).
+function pngWithDpi(bytes, dpi) {
+  const crcTable = signPngWithDpiCrc || (signPngWithDpiCrc = Array.from({ length: 256 }, (_, n) => {
+    let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0;
+  }));
+  const crc = arr => { let c = 0xffffffff; for (const b of arr) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const ppm = Math.round(dpi / 0.0254);
+  const data = new Uint8Array(13);
+  const dv = new DataView(data.buffer);
+  data.set([0x70, 0x48, 0x59, 0x73]); // "pHYs"
+  dv.setUint32(4, ppm); dv.setUint32(8, ppm); data[12] = 1;
+  const chunk = new Uint8Array(4 + 13 + 4);
+  const cdv = new DataView(chunk.buffer);
+  cdv.setUint32(0, 9); chunk.set(data, 4); cdv.setUint32(17, crc(data));
+  const ihdrEnd = 8 + 25; // signature + IHDR chunk
+  const out = new Uint8Array(bytes.length + chunk.length);
+  out.set(bytes.subarray(0, ihdrEnd)); out.set(chunk, ihdrEnd); out.set(bytes.subarray(ihdrEnd), ihdrEnd + chunk.length);
+  return out;
+}
+let signPngWithDpiCrc = null;
+
+// A minimal one-page PDF holding a JPEG at the page's full size.
+function pdfFromJpeg(jpeg, pxW, pxH, ptW, ptH) {
+  const enc = new TextEncoder();
+  const parts = []; const offsets = []; let len = 0;
+  const push = p => { const b = typeof p === 'string' ? enc.encode(p) : p; parts.push(b); len += b.length; };
+  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const obj = (n, body) => { offsets[n] = len; push(`${n} 0 obj\n`); body(); push('\nendobj\n'); };
+  const content = `q ${ptW} 0 0 ${ptH} 0 0 cm /Im0 Do Q`;
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => push('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'));
+  obj(3, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${ptW} ${ptH}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`));
+  obj(4, () => { push(`<< /Type /XObject /Subtype /Image /Width ${pxW} /Height ${pxH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`); push(jpeg); push('\nendstream'); });
+  obj(5, () => push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`));
+  const xref = len;
+  push(`xref\n0 6\n0000000000 65535 f \n${[1, 2, 3, 4, 5].map(n => String(offsets[n]).padStart(10, '0') + ' 00000 n \n').join('')}`);
+  push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+async function downloadSign(kind) {
+  const o = signOptions();
+  if (!o.qr) { toast('Pick a QR code first'); return; }
+  const status = document.getElementById('sd_status');
+  const btns = ['sd_pdf', 'sd_png'].map(id => document.getElementById(id));
+  btns.forEach(b => { b.disabled = true; });
+  status.textContent = 'Making your print file…';
+  try {
+    const big = signBigCanvas();
+    if (!big) throw new Error('This device could not make a print-size image. Try on a computer.');
+    await drawSign(big.ctx, big.cv.width, big.cv.height, o);
+    const name = `${slugify(AGENT.display_name || 'agent')}-yard-sign-${slugify(o.qr.label)}-24x18`;
+    if (kind === 'png') {
+      const blob = await canvasToPng(big.cv);
+      const bytes = pngWithDpi(new Uint8Array(await blob.arrayBuffer()), big.dpi);
+      downloadBlob(new Blob([bytes], { type: 'image/png' }), `${name}-${big.dpi}dpi.png`);
+    } else {
+      const jpgBlob = await new Promise(r => big.cv.toBlob(r, 'image/jpeg', 0.95));
+      const jpeg = new Uint8Array(await jpgBlob.arrayBuffer());
+      downloadBlob(pdfFromJpeg(jpeg, big.cv.width, big.cv.height, SIGN.inW * 72, SIGN.inH * 72), `${name}.pdf`);
+    }
+    status.textContent = big.dpi < 300 ? `Downloaded at ${big.dpi} dpi (this device can't make 300). For best print quality, download on a computer.` : 'Downloaded. Scan the QR code on the file with your phone before printing.';
+  } catch (err) {
+    console.error(err);
+    status.textContent = err.message || 'Download failed — try again.';
+  } finally {
+    btns.forEach(b => { b.disabled = false; });
+  }
+}
+
+['sd_qr', 'sd_color', 'sd_textColor', 'sd_text', 'sd_logo'].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener(el.tagName === 'TEXTAREA' || el.type === 'color' ? 'input' : 'change', () => renderSignPreview());
+});
+document.getElementById('sd_pageColor').addEventListener('click', () => { document.getElementById('sd_color').value = signPageColor(); renderSignPreview(); });
+document.getElementById('sd_pdf').addEventListener('click', () => downloadSign('pdf'));
+document.getElementById('sd_png').addEventListener('click', () => downloadSign('png'));
 
 // Saved codes: fetch the file and hand it to the browser as a real download
 // (a plain <a download> is ignored for files on another domain). `kind` is
