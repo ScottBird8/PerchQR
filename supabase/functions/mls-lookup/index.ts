@@ -148,6 +148,110 @@ function mapType(propertyType: string | null, propertySubType: string | null): s
   return 'residential';
 }
 
+// ---- Paragon "public link" import (e.g. Intermountain MLS) -----------------
+// An agent pastes the public link their MLS gives them for their listings
+// (https://<board>.paragonrels.com/paragonls/publink/view.mvc/?GUID=...). We
+// read the listings on that link on the agent's behalf, ONLY when the agent
+// asks, and ONLY for that one link: no scheduled fetching, no searching. The
+// host is restricted to *.paragonrels.com (photos: kimg.paragon.ice.com) and
+// the URLs we fetch are rebuilt from the link's GUID, so this can't be used to
+// fetch arbitrary sites. The page text is turned into fields in the browser
+// (see parseImlsSheet in app.html); this side only fetches and rehosts photos.
+const PARAGON_HOST = /^[a-z0-9-]+\.paragonrels\.com$/i;
+const PARAGON_PHOTO_HOST = 'kimg.paragon.ice.com';
+const PARAGON_MAX_PHOTOS = 10;
+
+function paragonLink(link: unknown): { origin: string; guid: string } | null {
+  let u: URL;
+  try { u = new URL(String(link || '').trim()); } catch { return null; }
+  if (u.protocol !== 'https:' || !PARAGON_HOST.test(u.hostname)) return null;
+  if (!/\/publink\//i.test(u.pathname)) return null;
+  const guid = u.searchParams.get('GUID') || '';
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(guid)) return null;
+  return { origin: u.origin, guid };
+}
+
+async function paragonFetch(url: string): Promise<Response> {
+  const r = await fetch(url, {
+    redirect: 'manual',
+    headers: { 'User-Agent': 'FlyerBox/1.0 (agent-requested import of their own listings)', Accept: '*/*' },
+  });
+  if (r.status >= 300 && r.status < 400) throw new Error('The MLS site redirected the request. Check that the link opens in your browser.');
+  if (!r.ok) throw new Error(`The MLS site returned HTTP ${r.status}. Check that the link still works.`);
+  return r;
+}
+
+function htmlDecode(s: string): string {
+  return s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(+n));
+}
+
+async function handleParagon(body: any, admin: any, agentId: string): Promise<Response> {
+  const link = paragonLink(body.url);
+  if (!link) {
+    return json({ error: 'That doesn\'t look like an MLS public link. It should start with https:// and contain "publink" and a GUID.' }, 400);
+  }
+  const base = `${link.origin}/ParagonLS/publink/view.mvc`;
+
+  // The list of listings on the link (with price, state and zip), and whose they are.
+  if (body.action === 'paragon_ids') {
+    const left = await (await paragonFetch(`${base}/LeftFrame?GUID=${link.guid}&Report=Yes&f=l`)).text();
+    const listings: any[] = [];
+    for (const m of left.matchAll(/<tr id="Row\d+"[^>]*data-subject="([^"]*)"[\s\S]*?MLS:\s*(\d{5,9})<\/a>[\s\S]*?Price:\s*([^<]*)</g)) {
+      let subject: any = {};
+      try { subject = JSON.parse(decodeURIComponent(m[1].replace(/\+/g, ' '))); } catch { /* ignore */ }
+      listings.push({ mls: m[2], price: htmlDecode(m[3]).trim(), state: subject.state || '', zip: subject.zip || '' });
+    }
+    const label = (name: string) => {
+      const mm = left.match(new RegExp(`aria-label="${name}">\\s*([^<]*?)\\s*<`, 'i'));
+      return mm ? htmlDecode(mm[1]).trim() : '';
+    };
+    const layout = (left.match(/<option value="c(\d+)"/) || [])[1] || '100';
+    return json({ agent: { name: label('Agent Name'), office: label('Office Name') }, listings: listings.slice(0, 100), layout });
+  }
+
+  // One listing: the positioned text of its full-detail sheet, plus its photos
+  // downloaded and saved into this agent's own storage folder.
+  if (body.action === 'paragon_listing') {
+    const mls = String(body.mls || '').replace(/\D/g, '');
+    if (!mls) return json({ error: 'Missing MLS number' }, 400);
+    const layout = String(body.layout || '100').replace(/\D/g, '') || '100';
+    const html = await (await paragonFetch(
+      `${base}/Report?outputtype=HTML&GUID=${link.guid}&ListingID=${mls}:0&Report=Yes&view=29&layout_id=${layout}&screenWidth=1200`,
+    )).text();
+
+    const items: any[] = [];
+    for (const m of html.matchAll(/<div[^>]*style="([^"]*)"[^>]*class="([^"]*)"[^>]*>([^<]*)<\/div>/g)) {
+      const t = htmlDecode(m[3]).replace(/\s+/g, ' ').trim();
+      const pos = m[1].match(/top:\s*(-?[\d.]+)px;\s*left:\s*(-?[\d.]+)px;\s*width:\s*([\d.]+)px/);
+      if (t && pos) items.push({ t, top: +pos[1], left: +pos[2], w: +pos[3], cls: m[2].split(' ')[0] });
+    }
+
+    const photoUrls: string[] = [];
+    for (const m of html.matchAll(/https:\/\/kimg\.paragon\.ice\.com\/ParagonImages\/[^"'\s<>,]+/g)) {
+      if (!photoUrls.includes(m[0])) photoUrls.push(m[0]);
+    }
+    // body.photos === false: details only (used for the preview list), no downloading.
+    const urls = body.photos === false ? [] : photoUrls.slice(0, PARAGON_MAX_PHOTOS);
+    const saved: string[] = [];
+    let failed = 0;
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        if (new URL(urls[i]).hostname !== PARAGON_PHOTO_HOST) { failed++; continue; }
+        const img = await paragonFetch(urls[i]);
+        const buf = new Uint8Array(await img.arrayBuffer());
+        if (!buf.length || buf.length > 8 * 1024 * 1024) { failed++; continue; }
+        const path = `${agentId}/imls-import/${mls}/${i}.jpg`;
+        const { error: upErr } = await admin.storage.from('property-photos').upload(path, buf, { contentType: 'image/jpeg', upsert: true });
+        if (upErr) { failed++; continue; }
+        saved.push(admin.storage.from('property-photos').getPublicUrl(path).data.publicUrl);
+      } catch { failed++; }
+    }
+    return json({ items, photos: saved, photo_total: photoUrls.length, photo_failed: failed });
+  }
+  return json({ error: 'Unknown action' }, 400);
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS });
 
@@ -172,6 +276,14 @@ Deno.serve(async (req) => {
     const allows = (acct as any)?.account_statuses?.allows_access;
     if (allows === false) return json({ error: 'Your account is not currently active' }, 403);
 
+    // Public-link import (Paragon boards such as Intermountain MLS) needs no
+    // Spark connection, so it's handled before the credentials check below.
+    const reqBody = await req.json().catch(() => ({}));
+    if (reqBody.action === 'paragon_ids' || reqBody.action === 'paragon_listing') {
+      try { return await handleParagon(reqBody, admin, agentId); }
+      catch (e) { return json({ error: String((e as Error)?.message || e) }, 502); }
+    }
+
     // This agent's own Spark token, set via the admin's "Connect MLS" tab.
     const { data: creds, error: credsErr } = await admin
       .from('mls_credentials')
@@ -189,7 +301,6 @@ Deno.serve(async (req) => {
       }
     }
 
-    const reqBody = await req.json().catch(() => ({}));
     const sparkHeaders = { Authorization: `Bearer ${sparkToken}`, Accept: 'application/json' };
 
     // ---- action "list": every listing this agent has in the MLS ----------
