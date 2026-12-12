@@ -786,10 +786,10 @@ Info</textarea>
 <div class="overlay" id="linkImportOverlay">
   <div class="overlay-card" style="max-width:640px;">
     <h2>Import from your MLS link</h2>
-    <div class="field-hint" style="margin-bottom:12px;">For MLSs that don't connect directly (for example Intermountain MLS). In your MLS, email or share yourself your listings as a link, then paste that link here. FlyerBox reads only the listings on that link, only when you click Look up, and saves them to your account with their photos.</div>
+    <div class="field-hint" style="margin-bottom:12px;">For MLSs that don't connect directly. Paste the link to your listings: Intermountain MLS's shared-listings link, or on UtahRealEstate.com the link to one of your listings or your public agent page (it looks like utahrealestate.com/roster/agent.listings.report.public/agentid/&hellip;). FlyerBox reads only the listings on that link, only when you click Look up, and saves them to your account with their photos.</div>
     <div class="field" style="margin-bottom:12px;">
       <label>MLS link</label>
-      <div style="display:flex;gap:8px;"><input id="linkImportUrl" placeholder="https://…paragonrels.com/paragonls/publink/view.mvc/?GUID=…" style="flex:1;"><button class="btn-sm primary" id="linkImportLookupBtn" style="white-space:nowrap;">Look up</button></div>
+      <div style="display:flex;gap:8px;"><input id="linkImportUrl" placeholder="Paste your MLS link here" style="flex:1;"><button class="btn-sm primary" id="linkImportLookupBtn" style="white-space:nowrap;">Look up</button></div>
     </div>
     <div id="linkImportStatus" class="field-hint" style="margin-bottom:8px;"></div>
     <div id="linkImportList" style="max-height:44vh;overflow:auto;"></div>
@@ -1901,23 +1901,28 @@ async function linkImportLookup() {
   btn.disabled = true; LINK_IMPORT = null; renderLinkImportList();
   try {
     linkImportStatus('Looking up your listings&hellip;');
-    const ids = await callImlsLink({ action: 'paragon_ids', url });
+    const ure = /^https?:\/\/(www\.)?utahrealestate\.com\//i.test(url);
+    const ids = await callImlsLink({ action: ure ? 'ure_ids' : 'paragon_ids', url });
     if (!ids.listings || !ids.listings.length) { linkImportStatus('No listings were found on that link.'); return; }
     const who = ids.agent && ids.agent.name;
     if (who && !linkNameMatches(who)) {
       const ok = confirm(`This link belongs to ${who}${ids.agent.office ? ' (' + ids.agent.office + ')' : ''}, but this FlyerBox account is ${AGENT.display_name}.\n\nOnly import listings that are yours, or that you've been asked to add for someone. Continue?`);
       if (!ok) { linkImportStatus('Stopped. Nothing was imported.'); return; }
     }
-    LINK_IMPORT = { url, layout: ids.layout, rows: ids.listings.map(l => ({ ...l })) };
+    LINK_IMPORT = { url, layout: ids.layout, ure, rows: ids.listings.map(l => ({ ...l })) };
     const n = LINK_IMPORT.rows.length;
     for (let i = 0; i < n; i++) {
       const r = LINK_IMPORT.rows[i];
       linkImportStatus(`Reading listing ${i + 1} of ${n}&hellip;`);
       try {
-        const out = await callImlsLink({ action: 'paragon_listing', url, mls: r.mls, layout: LINK_IMPORT.layout, photos: false });
-        const items = imlsItemsFromHtml(out.items);
-        if (!looksLikeImlsSheet(items)) throw new Error('unfamiliar layout');
-        r.p = parseImlsSheet(items, { price: r.price, state: r.state, zip: r.zip });
+        if (ure) {
+          r.p = (await callImlsLink({ action: 'ure_listing', url, mls: r.mls, photos: false })).listing;
+        } else {
+          const out = await callImlsLink({ action: 'paragon_listing', url, mls: r.mls, layout: LINK_IMPORT.layout, photos: false });
+          const items = imlsItemsFromHtml(out.items);
+          if (!looksLikeImlsSheet(items)) throw new Error('unfamiliar layout');
+          r.p = parseImlsSheet(items, { price: r.price, state: r.state, zip: r.zip });
+        }
         if (!r.p.addr || !r.p.price) throw new Error('no ' + (!r.p.addr ? 'address' : 'price') + ' found');
         r.existing = linkAlreadyHave(r.p, r.mls);
       } catch (e) { r.error = (e && e.message) || 'unknown error'; r.existing = linkAlreadyHave(null, r.mls); if (r.existing) r.error = ''; }
@@ -1943,7 +1948,9 @@ async function linkImportRun() {
     const r = picks[i];
     linkImportStatus(`Importing ${i + 1} of ${picks.length}: ${Perch.esc(r.p.addr)}&hellip; Please keep this page open.`);
     try {
-      const out = await callImlsLink({ action: 'paragon_listing', url: LINK_IMPORT.url, mls: r.mls, layout: LINK_IMPORT.layout, photos: true });
+      const out = LINK_IMPORT.ure
+        ? await callImlsLink({ action: 'ure_listing', url: LINK_IMPORT.url, mls: r.mls, photos: true })
+        : await callImlsLink({ action: 'paragon_listing', url: LINK_IMPORT.url, mls: r.mls, layout: LINK_IMPORT.layout, photos: true });
       const photos = (out && out.photos) || [];
       const p = Object.assign({}, r.p, { hero_photo_url: photos[0] || null, gallery_photo_urls: photos.slice(1), blurb: linkBlurb(r.p.public_remarks) });
       const { error } = await sb.from('properties').insert(propertyRowFromMls(p));
@@ -2714,7 +2721,7 @@ async function loadMlsStatus() {
     statusEl.className = 'mls-status disconnected';
     statusEl.textContent = 'Automatic import isn\'t available for your MLS yet.';
     document.getElementById('mlsUnsupportedText').innerHTML =
-      `FlyerBox can connect automatically to MLSs that use Flexmls. ${Perch.esc(AGENT.mls_name)} isn't one we can connect to yet, so for now add your listings with <strong>+ Add property</strong> on the Properties tab. If your MLS lets you email or share yourself your listings as a link (Intermountain MLS does), use <strong>Import from MLS link</strong> on the Properties tab and they'll all come in at once. We've been notified that you'd like it, and we'll let you know if it becomes available.`;
+      `FlyerBox can connect automatically to MLSs that use Flexmls. ${Perch.esc(AGENT.mls_name)} isn't one we can connect to yet, so for now add your listings with <strong>+ Add property</strong> on the Properties tab. If your MLS gives you a link to your listings (Intermountain MLS and UtahRealEstate.com do), use <strong>Import from MLS link</strong> on the Properties tab and they'll all come in at once. We've been notified that you'd like it, and we'll let you know if it becomes available.`;
     notifyUnsupportedMls();
     return;
   }
