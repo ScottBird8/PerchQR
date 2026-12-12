@@ -543,6 +543,15 @@ footer.site-footer{max-width:1000px;margin:0 auto;padding:24px 28px 40px;border-
 .landing-cta-band .btn-primary{background:var(--pq-cedar);color:#fff;}
 .landing-cta-band .btn-primary:hover{background:#c96a34;}
 
+/* Agent comments on the front page. Cards wrap and stay centered, so one
+   comment or several both lay out neatly. */
+.landing-quotes{padding:50px 0 44px;text-align:center;}
+.landing-quote-list{max-width:1080px;margin:0 auto;padding:0 28px;display:flex;flex-wrap:wrap;gap:22px;justify-content:center;}
+.landing-quote{flex:1 1 300px;max-width:560px;margin:0;background:var(--pq-surface);border:1px solid var(--pq-line);border-top:3px solid var(--pq-cedar);border-radius:8px;padding:28px 30px;text-align:left;}
+.landing-quote blockquote{margin:0 0 14px;font-family:var(--pq-display);font-size:19px;line-height:1.5;color:var(--pq-ink);}
+.landing-quote figcaption{font-size:13.5px;color:var(--pq-sub);}
+.landing-quote-note{margin:16px 0 0;font-family:var(--pq-mono);font-size:11px;color:var(--pq-sub);}
+
 .landing-footer{max-width:1080px;margin:0 auto;padding:26px 28px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;font-family:var(--pq-mono);font-size:11px;color:var(--pq-sub);}
 .landing-footer .landing-wordmark.small{font-size:13px;color:var(--pq-ink);}
 
