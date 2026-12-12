@@ -331,7 +331,7 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
       <div class="panel-toolbar">
         <div><a class="btn-sm" id="viewLiveBtn" href="#" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none;">View live site &#8599;</a></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn-sm" id="syncMlsBtn" title="Check your MLS for new listings and status changes">Sync from MLS</button>
+          <button class="btn-sm hidden" id="syncMlsBtn" title="Check your MLS for new listings and status changes">Sync from MLS</button>
           <button class="btn-sm" id="linkImportBtn" title="Import your listings from the public link your MLS gives you (for example Intermountain MLS)">Import from MLS link</button>
           <button class="btn-sm primary" id="addPropertyBtn">+ Add property</button>
         </div>
@@ -2685,6 +2685,8 @@ async function loadMlsStatus() {
   if (error) ({ data, error } = await sb.from('mls_credentials').select(credCols).eq('agent_id', AGENT.id).maybeSingle());
   const statusEl = document.getElementById('mlsStatus');
   if (error) { console.error(error); return; }
+  // "Sync from MLS" (Properties tab) only makes sense once an MLS is connected.
+  document.getElementById('syncMlsBtn').classList.toggle('hidden', !data);
   const isOidc = !!(data && data.auth_type === 'oidc');
   const ownAccount = AGENT.id === AGENT_SELF.id;
   const connectBtn = document.getElementById('mlsConnectBtn');
