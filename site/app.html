@@ -1836,7 +1836,20 @@ document.getElementById('syncMlsBtn').addEventListener('click', () => syncMlsLis
    mls-lookup Edge Function reads that one link (only when asked) and rehosts
    the photos; the sheets are turned into fields by parseImlsSheet below.
    ============================================================ */
-let LINK_IMPORT = null;   // { url, layout, rows: [{ mls, price, state, zip, p, existing, error }] }
+// The link import has its own Edge Function (imls-link-import), separate from
+// the Flexmls lookup (mls-lookup), which it never touches.
+async function callImlsLink(body) {
+  const { data, error } = await sb.functions.invoke('imls-link-import', { body });
+  if (error) {
+    let message = error.message;
+    if (error.context && typeof error.context.json === 'function') {
+      try { const b = await error.context.json(); if (b && b.error) message = b.error; } catch (_e) { /* keep generic */ }
+    }
+    throw new Error(message);
+  }
+  if (data && data.error) throw new Error(data.error);
+  return data;
+}let LINK_IMPORT = null;   // { url, layout, rows: [{ mls, price, state, zip, p, existing, error }] }
 let linkImportRunning = false;
 const linkImportOverlay = document.getElementById('linkImportOverlay');
 function linkImportStatus(html) { document.getElementById('linkImportStatus').innerHTML = html || ''; }
@@ -1888,7 +1901,7 @@ async function linkImportLookup() {
   btn.disabled = true; LINK_IMPORT = null; renderLinkImportList();
   try {
     linkImportStatus('Looking up your listings&hellip;');
-    const ids = await callMlsLookup({ action: 'paragon_ids', url });
+    const ids = await callImlsLink({ action: 'paragon_ids', url });
     if (!ids.listings || !ids.listings.length) { linkImportStatus('No listings were found on that link.'); return; }
     const who = ids.agent && ids.agent.name;
     if (who && !linkNameMatches(who)) {
@@ -1901,7 +1914,7 @@ async function linkImportLookup() {
       const r = LINK_IMPORT.rows[i];
       linkImportStatus(`Reading listing ${i + 1} of ${n}&hellip;`);
       try {
-        const out = await callMlsLookup({ action: 'paragon_listing', url, mls: r.mls, layout: LINK_IMPORT.layout, photos: false });
+        const out = await callImlsLink({ action: 'paragon_listing', url, mls: r.mls, layout: LINK_IMPORT.layout, photos: false });
         const items = imlsItemsFromHtml(out.items);
         if (!looksLikeImlsSheet(items)) throw new Error('unfamiliar layout');
         r.p = parseImlsSheet(items, { price: r.price, state: r.state, zip: r.zip });
@@ -1930,7 +1943,7 @@ async function linkImportRun() {
     const r = picks[i];
     linkImportStatus(`Importing ${i + 1} of ${picks.length}: ${Perch.esc(r.p.addr)}&hellip; Please keep this page open.`);
     try {
-      const out = await callMlsLookup({ action: 'paragon_listing', url: LINK_IMPORT.url, mls: r.mls, layout: LINK_IMPORT.layout, photos: true });
+      const out = await callImlsLink({ action: 'paragon_listing', url: LINK_IMPORT.url, mls: r.mls, layout: LINK_IMPORT.layout, photos: true });
       const photos = (out && out.photos) || [];
       const p = Object.assign({}, r.p, { hero_photo_url: photos[0] || null, gallery_photo_urls: photos.slice(1), blurb: linkBlurb(r.p.public_remarks) });
       const { error } = await sb.from('properties').insert(propertyRowFromMls(p));
