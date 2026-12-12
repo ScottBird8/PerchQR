@@ -1839,7 +1839,7 @@ document.getElementById('syncMlsBtn').addEventListener('click', () => syncMlsLis
 // The link import has its own Edge Function (imls-link-import), separate from
 // the Flexmls lookup (mls-lookup), which it never touches.
 async function callImlsLink(body) {
-  const { data, error } = await sb.functions.invoke('imls-link-import', { body });
+  const { data, error } = await sb.functions.invoke('IMLS-link-import', { body });
   if (error) {
     let message = error.message;
     if (error.context && typeof error.context.json === 'function') {
