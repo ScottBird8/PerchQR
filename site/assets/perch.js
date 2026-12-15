@@ -52,8 +52,13 @@ const Perch = (function () {
 <path fill="#1877F2" d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/>
 </svg>`;
 
+  const INSTAGRAM_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C13584" stroke-width="2" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.3" cy="6.7" r="1.2" fill="#C13584" stroke="none"/></svg>`;
+  const YOUTUBE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect x="1" y="5" width="22" height="14" rx="4" fill="#FF0000"/><path fill="#fff" d="M10 8.8v6.4l5.4-3.2z"/></svg>`;
+  const TIKTOK_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.6" stroke-linecap="round" xmlns="http://www.w3.org/2000/svg"><path d="M13.5 3v12.5a4 4 0 1 1-4-4"/><path d="M13.5 3c.5 3 2.5 4.8 5.5 5"/></svg>`;
+
   // agent: { slug, display_name, brokerage_name, phone, email, logo_url,
-  //          headshot_url, license_number, address_line, google_url, facebook_url }
+  //          headshot_url, license_number, address_line, google_url, facebook_url,
+  //          instagram_url, youtube_url, tiktok_url }
   function renderHeader(agent) {
     const home = `/${agent.slug}`;
     const logo = agent.logo_url
@@ -119,6 +124,9 @@ const Perch = (function () {
     const socialButtons = [];
     if (agent.google_url) socialButtons.push(`<a class="social-btn" href="${esc(agent.google_url)}" target="_blank" rel="noopener" aria-label="Connect with Google">${GOOGLE_SVG}<span>Connect with Google</span></a>`);
     if (agent.facebook_url) socialButtons.push(`<a class="social-btn" href="${esc(agent.facebook_url)}" target="_blank" rel="noopener" aria-label="Connect with Facebook">${FACEBOOK_SVG}<span>Connect with Facebook</span></a>`);
+    for (const [url, name, icon] of [[agent.instagram_url, 'Instagram', INSTAGRAM_SVG], [agent.youtube_url, 'YouTube', YOUTUBE_SVG], [agent.tiktok_url, 'TikTok', TIKTOK_SVG]]) {
+      if (/^https?:\/\//i.test(url || '')) socialButtons.push(`<a class="social-btn" href="${esc(url)}" target="_blank" rel="noopener" aria-label="Connect with ${name}">${icon}<span>Connect with ${name}</span></a>`);
+    }
 
     const headshot = agent.headshot_url
       ? `<img src="${esc(agent.headshot_url)}" alt="${esc(agent.display_name)}">`

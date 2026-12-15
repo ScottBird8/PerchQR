@@ -109,6 +109,9 @@
   const social = [];
   if (agent.google_url) social.push(`<a class="btn btn-ghost" href="${esc(agent.google_url)}" target="_blank" rel="noopener">Google</a>`);
   if (agent.facebook_url) social.push(`<a class="btn btn-ghost" href="${esc(agent.facebook_url)}" target="_blank" rel="noopener">Facebook</a>`);
+  for (const [url, name] of [[agent.instagram_url, 'Instagram'], [agent.youtube_url, 'YouTube'], [agent.tiktok_url, 'TikTok']]) {
+    if (/^https?:\/\//i.test(url || '')) social.push(`<a class="btn btn-ghost" href="${esc(url)}" target="_blank" rel="noopener">${name}</a>`);
+  }
 
   app.innerHTML = `<main class="card-page">
     ${videoUrl ? `<video class="card-video card-video-top" controls playsinline preload="metadata"><source src="${esc(videoUrl)}" type="video/mp4"></video>` : ''}

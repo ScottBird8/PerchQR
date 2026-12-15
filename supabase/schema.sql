@@ -891,3 +891,8 @@ alter table public.agent_settings add column if not exists card_highlights text;
 
 -- 14b. Business card page: its own video (falls back to the home page video).
 alter table public.agent_settings add column if not exists card_video_url text;
+
+-- Social links added later (also in social-links.sql).
+alter table public.agents add column if not exists instagram_url text;
+alter table public.agents add column if not exists youtube_url text;
+alter table public.agents add column if not exists tiktok_url text;

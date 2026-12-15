@@ -110,7 +110,8 @@ as $$
        'display_name','Name', 'brokerage_name','Brokerage', 'phone','Phone', 'email','Email',
        'headshot_url','Headshot', 'logo_url','Logo', 'license_number','License number',
        'address_line','Office address', 'google_url','Google link', 'facebook_url','Facebook link',
-       'brand_color','Website color', 'slug','Web address', 'mls_name','MLS'
+       'brand_color','Website color', 'slug','Web address', 'mls_name','MLS',
+       'instagram_url','Instagram link', 'youtube_url','YouTube link', 'tiktok_url','TikTok link'
      ) || jsonb_build_object(
        'addr','Address', 'city','City', 'price','Price', 'orig_price','Original price', 'status','Status',
        'type','Property type', 'listing_kind','For sale or rent', 'mls','MLS number', 'elev','Elevation',

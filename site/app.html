@@ -289,6 +289,9 @@ select.qstatus{font-family:var(--mono);font-size:11.5px;padding:6px 8px;border-r
           <div class="field"><label>Office address</label><input id="pf_address_line"></div>
           <div class="field"><label>Google Business link (optional)</label><input id="pf_google_url"></div>
           <div class="field"><label>Facebook Page link (optional)</label><input id="pf_facebook_url"></div>
+          <div class="field pf-social"><label>Instagram (link or @name)</label><input id="pf_instagram_url"></div>
+          <div class="field pf-social"><label>YouTube (link or @name)</label><input id="pf_youtube_url"></div>
+          <div class="field pf-social"><label>TikTok (link or @name)</label><input id="pf_tiktok_url"></div>
 
           <div class="field full">
             <label>Website color</label>
@@ -1293,6 +1296,21 @@ async function uploadFile(bucket, propId, kind, file) {
 let pfHeadshotFile = null, pfHeadshotExistingUrl = null;
 let pfLogoFile = null, pfLogoExistingUrl = null;
 
+// Agents may paste a full link or just type their @name.
+const SOCIAL_SITES = {
+  instagram_url: { domain: /instagram\.com/i, handle: n => `https://www.instagram.com/${n}` },
+  youtube_url:   { domain: /youtube\.com|youtu\.be/i, handle: n => `https://www.youtube.com/@${n}` },
+  tiktok_url:    { domain: /tiktok\.com/i, handle: n => `https://www.tiktok.com/@${n}` },
+};
+function socialLink(field, typed) {
+  const v = String(typed || '').trim();
+  if (!v) return null;
+  if (/^https?:\/\//i.test(v)) return v;
+  if (SOCIAL_SITES[field].domain.test(v)) return 'https://' + v;
+  const name = v.replace(/^@/, '').replace(/\s+/g, '');
+  return name ? SOCIAL_SITES[field].handle(name) : null;
+}
+
 async function loadProfile() {
   const val = (id, v) => { document.getElementById(id).value = v || ''; };
   val('pf_display_name', AGENT.display_name);
@@ -1303,6 +1321,9 @@ async function loadProfile() {
   val('pf_address_line', AGENT.address_line);
   val('pf_google_url', AGENT.google_url);
   val('pf_facebook_url', AGENT.facebook_url);
+  // These fields stay hidden until supabase/social-links.sql has been run.
+  document.querySelectorAll('.pf-social').forEach(el => el.classList.toggle('hidden', !('instagram_url' in AGENT)));
+  for (const k of Object.keys(SOCIAL_SITES)) val('pf_' + k, AGENT[k]);
   setBrandColor(AGENT.brand_color || null);
   pfHeadshotFile = null; pfHeadshotExistingUrl = AGENT.headshot_url || null;
   pfLogoFile = null; pfLogoExistingUrl = AGENT.logo_url || null;
@@ -1499,6 +1520,7 @@ document.getElementById('profileSaveBtn').addEventListener('click', async () => 
       brand_color: pfBrandColor,
       headshot_url, logo_url,
     };
+    if ('instagram_url' in AGENT) for (const k of Object.keys(SOCIAL_SITES)) row[k] = socialLink(k, val('pf_' + k));
     const { data: updated, error } = await sb.from('agents').update(row).eq('id', AGENT.id).select().maybeSingle();
     if (error) throw error;
     AGENT = updated;
