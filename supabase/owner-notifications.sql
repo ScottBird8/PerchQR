@@ -99,6 +99,115 @@ exception when others then
 end;
 $$;
 
+-- ---------- Turn a change into plain English ----------
+-- Column name -> the words an agent sees on screen.
+create or replace function public.activity_label(p_col text)
+returns text
+language sql immutable
+as $$
+  select coalesce(
+    (jsonb_build_object(
+       'display_name','Name', 'brokerage_name','Brokerage', 'phone','Phone', 'email','Email',
+       'headshot_url','Headshot', 'logo_url','Logo', 'license_number','License number',
+       'address_line','Office address', 'google_url','Google link', 'facebook_url','Facebook link',
+       'brand_color','Website color', 'slug','Web address', 'mls_name','MLS'
+     ) || jsonb_build_object(
+       'addr','Address', 'city','City', 'price','Price', 'orig_price','Original price', 'status','Status',
+       'type','Property type', 'listing_kind','For sale or rent', 'mls','MLS number', 'elev','Elevation',
+       'beds','Beds', 'baths','Baths', 'sqft','Square feet', 'lot','Lot size', 'subdivision','Subdivision',
+       'year_built','Year built', 'listed','Date listed', 'blurb','Short summary',
+       'public_remarks','Description', 'rooms','Rooms', 'lat','Map latitude', 'lng','Map longitude',
+       'matterport_url','3D tour link', 'testimonial','Listing testimonial',
+       'testimonial_name','Testimonial name', 'hero_photo_url','Main photo', 'video_url','Video'
+     ) || jsonb_build_object(
+       'home_video_url','Homepage video', 'about_eyebrow','About section small title',
+       'about_heading','About section heading', 'about_description','About section text',
+       'card_about','Card "about" text', 'card_highlights','Card highlights', 'card_video_url','Card video',
+       'client_name','Client name', 'quote','Quote', 'property_id','Linked listing',
+       'label','QR code name', 'url','Sends scans to', 'image_url','QR picture'
+     )) ->> p_col,
+    initcap(replace(p_col, '_', ' ')));
+$$;
+
+-- A stored value as readable text. Empty things all read as "(blank)".
+create or replace function public.activity_text(p_val jsonb)
+returns text
+language plpgsql immutable
+as $$
+declare
+  v text;
+begin
+  if p_val is null or jsonb_typeof(p_val) = 'null' then return '(blank)'; end if;
+  if jsonb_typeof(p_val) = 'string' then
+    v := p_val #>> '{}';
+  elsif jsonb_typeof(p_val) = 'boolean' then
+    v := case when p_val = 'true'::jsonb then 'yes' else 'no' end;
+  elsif jsonb_typeof(p_val) = 'array' then
+    select string_agg(e, ', ') into v from jsonb_array_elements_text(p_val) as a(e);
+  else
+    v := p_val::text;
+  end if;
+  if v is null or btrim(v) = '' then return '(blank)'; end if;
+  if length(v) > 2000 then v := left(v, 2000) || '... (cut off)'; end if;
+  return v;
+end;
+$$;
+
+-- One bullet for one field: "Price: $450,000 → $435,000". Null = nothing to report.
+create or replace function public.activity_line(p_col text, p_old jsonb, p_new jsonb)
+returns text
+language plpgsql immutable
+as $$
+declare
+  v_name  text := public.activity_label(p_col);
+  v_old   text := public.activity_text(p_old);
+  v_new   text := public.activity_text(p_new);
+  v_added int;
+  v_gone  int;
+  v_out   text;
+begin
+  if v_old = v_new then return null; end if;
+
+  -- Photo gallery: count what came and went.
+  if p_col = 'gallery_photo_urls' then
+    p_old := case when jsonb_typeof(p_old) = 'array' then p_old else '[]'::jsonb end;
+    p_new := case when jsonb_typeof(p_new) = 'array' then p_new else '[]'::jsonb end;
+    select count(*) into v_added from jsonb_array_elements_text(p_new) as a(e)
+     where a.e not in (select jsonb_array_elements_text(p_old));
+    select count(*) into v_gone from jsonb_array_elements_text(p_old) as a(e)
+     where a.e not in (select jsonb_array_elements_text(p_new));
+    if v_added = 0 and v_gone = 0 then return '• Photos: order changed'; end if;
+    return format('• Photos: %s added, %s removed (now %s)', v_added, v_gone, jsonb_array_length(p_new));
+  end if;
+
+  -- The details list is pairs of [label, value]: report the pairs that differ.
+  if p_col = 'facts' then
+    select string_agg(format('• %s: %s → %s', k, coalesce(nullif(o.v, ''), '(blank)'),
+                             coalesce(nullif(n.v, ''), '(blank)')), E'\n' order by k)
+      into v_out
+      from (select e ->> 0 as k, e ->> 1 as v from jsonb_array_elements(
+              case when jsonb_typeof(p_old) = 'array' then p_old else '[]'::jsonb end) as a(e)) o
+      full join
+           (select e ->> 0 as k, e ->> 1 as v from jsonb_array_elements(
+              case when jsonb_typeof(p_new) = 'array' then p_new else '[]'::jsonb end) as a(e)) n
+      using (k)
+     where coalesce(o.v, '') <> coalesce(n.v, '');
+    return coalesce(v_out, '• Details list: order changed');
+  end if;
+
+  -- Uploaded files: their web addresses mean nothing to a person.
+  if v_old like '%/storage/v1/object/%' or v_new like '%/storage/v1/object/%' then
+    return format('• %s: %s', v_name,
+      case when v_old = '(blank)' then 'added' when v_new = '(blank)' then 'removed' else 'replaced' end);
+  end if;
+
+  if length(v_old) > 70 or length(v_new) > 70 or position(E'\n' in v_old || v_new) > 0 then
+    return format(E'• %s\n   Was: %s\n   Now: %s', v_name, v_old, v_new);
+  end if;
+  return format('• %s: %s → %s', v_name, v_old, v_new);
+end;
+$$;
+
 -- ---------- One trigger function for every watched table ----------
 create or replace function public.trg_activity()
 returns trigger
@@ -110,49 +219,69 @@ declare
   v_agent   uuid;
   v_kind    text;
   v_detail  text;
-  v_changed text;
+  v_lines   text;
   v_row     jsonb;
+  v_old     jsonb := '{}'::jsonb;
+  v_new     jsonb := '{}'::jsonb;
   -- Columns that change on their own (not an agent editing something).
-  v_ignore  constant text[] := array['updated_at', 'last_activity_at', 'status_changed_at'];
+  v_ignore  constant text[] := array['id', 'agent_id', 'created_at', 'updated_at', 'last_activity_at',
+                                     'status_changed_at', 'full_addr', 'quote_length', 'mls_modified_at'];
 begin
-  v_row := to_jsonb(case when tg_op = 'DELETE' then old else new end);
+  if tg_op <> 'INSERT' then v_old := to_jsonb(old); end if;
+  if tg_op <> 'DELETE' then v_new := to_jsonb(new); end if;
+  v_row := case when tg_op = 'DELETE' then v_old else v_new end;
 
-  if tg_table_name = 'agents' then
-    v_agent := (v_row ->> 'id')::uuid;
-  else
-    v_agent := (v_row ->> 'agent_id')::uuid;
-  end if;
+  v_agent := (v_row ->> (case when tg_table_name = 'agents' then 'id' else 'agent_id' end))::uuid;
+  v_kind := case tg_table_name
+              when 'agents' then case when tg_op = 'INSERT' then 'signup' else 'account' end
+              when 'properties' then 'listing'
+              when 'agent_settings' then 'homepage'
+              when 'testimonials' then 'testimonial'
+              when 'qr_codes' then 'qr'
+            end;
+  if v_kind is null then return null; end if;
 
-  if tg_op = 'UPDATE' then
-    select string_agg(n.key, ', ' order by n.key) into v_changed
-      from jsonb_each(to_jsonb(new)) n
-     where n.value is distinct from (to_jsonb(old) -> n.key)
-       and n.key <> all (v_ignore);
-    if v_changed is null then return null; end if;   -- nothing an agent changed
-  end if;
-
-  if tg_table_name = 'agents' then
-    if tg_op = 'INSERT' then
-      v_kind := 'signup';  v_detail := 'New agent signed up';
-    else
-      v_kind := 'account'; v_detail := 'Changed their account: ' || v_changed;
+  -- A problem while writing the description must never block the agent's save.
+  begin
+    if tg_op = 'UPDATE' then
+      select string_agg(l.line, E'\n' order by l.key) into v_lines
+        from (select k.key, public.activity_line(k.key, v_old -> k.key, v_new -> k.key) as line
+                from jsonb_object_keys(v_new) as k(key)
+               where k.key <> all (v_ignore)) l
+       where l.line is not null;
+      if v_lines is null then return null; end if;   -- nothing an agent changed
     end if;
-  elsif tg_table_name = 'properties' then
-    v_kind := 'listing';
-    v_detail := case tg_op when 'INSERT' then 'Added listing: ' when 'UPDATE' then 'Edited listing: ' else 'Deleted listing: ' end
-                || coalesce(v_row ->> 'addr', '(no address)');
-  elsif tg_table_name = 'agent_settings' then
-    v_kind := 'homepage';
-    v_detail := case tg_op when 'INSERT' then 'Set up homepage settings' else 'Changed homepage settings: ' || v_changed end;
-  elsif tg_table_name = 'testimonials' then
-    v_kind := 'testimonial';
-    v_detail := case tg_op when 'INSERT' then 'Added a testimonial' when 'UPDATE' then 'Edited a testimonial' else 'Removed a testimonial' end;
-  elsif tg_table_name = 'qr_codes' then
-    v_kind := 'qr';
-    v_detail := case tg_op when 'INSERT' then 'Added a QR code' when 'UPDATE' then 'Edited a QR code' else 'Deleted a QR code' end;
-  else
-    return null;
-  end if;
+
+    if tg_table_name = 'agents' then
+      v_detail := case tg_op when 'INSERT' then 'New agent signed up' else 'Changed their account' end;
+    elsif tg_table_name = 'properties' then
+      v_detail := case tg_op when 'INSERT' then 'Added listing: ' when 'UPDATE' then 'Edited listing: ' else 'Deleted listing: ' end
+                  || concat_ws(', ', coalesce(v_row ->> 'addr', '(no address)'), nullif(v_row ->> 'city', ''));
+      if tg_op = 'INSERT' then
+        v_lines := concat_ws(E'\n', '• Price: ' || nullif(v_row ->> 'price', ''), '• Status: ' || (v_row ->> 'status'),
+                             '• MLS number: ' || nullif(v_row ->> 'mls', ''));
+      end if;
+    elsif tg_table_name = 'agent_settings' then
+      v_detail := case tg_op when 'INSERT' then 'Set up homepage settings' else 'Changed homepage settings' end;
+      if tg_op = 'INSERT' then
+        select string_agg(public.activity_line(k.key, null, v_new -> k.key), E'\n' order by k.key) into v_lines
+          from jsonb_object_keys(v_new) as k(key)
+         where k.key <> all (v_ignore);
+      end if;
+    elsif tg_table_name = 'testimonials' then
+      v_detail := case tg_op when 'INSERT' then 'Added a testimonial from ' when 'UPDATE' then 'Edited a testimonial from ' else 'Removed a testimonial from ' end
+                  || coalesce(v_row ->> 'client_name', '(no name)');
+      if tg_op <> 'UPDATE' then v_lines := '“' || public.activity_text(v_row -> 'quote') || '”'; end if;
+    elsif tg_table_name = 'qr_codes' then
+      v_detail := case tg_op when 'INSERT' then 'Added a QR code: ' when 'UPDATE' then 'Edited a QR code: ' else 'Deleted a QR code: ' end
+                  || coalesce(v_row ->> 'label', '(no name)');
+      if tg_op <> 'UPDATE' then v_lines := '• Sends scans to: ' || public.activity_text(v_row -> 'url'); end if;
+    end if;
+
+    v_detail := concat_ws(E'\n', v_detail, nullif(v_lines, ''));
+  exception when others then
+    v_detail := 'Made a change (the details could not be read)';
+  end;
 
   perform public.log_activity(v_kind, v_agent, v_detail);
   return null;

@@ -812,7 +812,7 @@ function renderActivity() {
     ${ACTIVITY.length ? ACTIVITY.map(r => `<div class="list-line">
       <div>
         <div class="hist-what">${isNew(r) ? '<span class="badge" style="background:#fbf1dc;color:#7a5410;margin-right:6px;">NEW</span>' : ''}${esc(agentName(r.agent_id))}</div>
-        <div class="hist-reason">${esc(r.detail || r.kind)}</div>
+        <div class="hist-reason" style="white-space:pre-wrap;overflow-wrap:anywhere;">${esc(r.detail || r.kind)}</div>
       </div>
       <div class="hist-when">${esc(fmtDateTime(r.created_at))}</div>
     </div>`).join('') : '<div class="muted" style="padding:14px 2px;">Nothing yet. New sign-ups and agent changes will show up here.</div>'}`;
